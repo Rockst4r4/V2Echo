@@ -1,4 +1,4 @@
-name: Echolicense v2.0.0 Official Release (Android + Windows + macOS)
+name: Echolicense v2.1.0 Official Release (Android + Windows + macOS)
 
 on:
   push:
@@ -108,16 +108,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle assembleRelease bundleRelease
-          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.0.0.apk
-          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.0.0.aab
+          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.1.0.apk
+          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.1.0.aab
 
       - name: Upload Android Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Android-v2.0.0
+          name: Echolicense-Android-v2.1.0
           path: |
-            Echolicense-Android-v2.0.0.apk
-            Echolicense-Android-v2.0.0.aab
+            Echolicense-Android-v2.1.0.apk
+            Echolicense-Android-v2.1.0.aab
 
   build-windows-pc:
     runs-on: windows-latest
@@ -175,7 +175,7 @@ jobs:
             if (Test-Path $opt) { Copy-Item $opt -Destination "release_pkg\" }
           }
           Get-ChildItem -Filter "*.srs" -ErrorAction SilentlyContinue | Copy-Item -Destination "release_pkg\" -Force
-          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.0.0.zip" -Force
+          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.1.0.zip" -Force
 
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -187,16 +187,16 @@ jobs:
               $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
             }
           }
-          & $iscc "/DAppVersion=2.0.0" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
+          & $iscc "/DAppVersion=2.1.0" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows PC Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Windows-v2.0.0
+          name: Echolicense-Windows-v2.1.0
           path: |
-            Echolicense-Windows-Setup-v2.0.0.exe
-            Echolicense-Windows-v2.0.0.zip
+            Echolicense-Windows-Setup-v2.1.0.exe
+            Echolicense-Windows-v2.1.0.zip
 
   build-macos-arm64:
     runs-on: macos-latest
@@ -230,13 +230,13 @@ jobs:
       - name: Build macOS Apple Silicon App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py AppleSilicon 2.0.0
+          python3 build_macos_dmg.py AppleSilicon 2.1.0
 
       - name: Upload macOS Apple Silicon Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-AppleSilicon-v2.0.0
-          path: Echolicense-macOS-AppleSilicon-v2.0.0.dmg
+          name: Echolicense-macOS-AppleSilicon-v2.1.0
+          path: Echolicense-macOS-AppleSilicon-v2.1.0.dmg
 
   build-macos-intel:
     runs-on: macos-15-intel
@@ -271,13 +271,13 @@ jobs:
       - name: Build macOS Intel App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py Intel 2.0.0
+          python3 build_macos_dmg.py Intel 2.1.0
 
       - name: Upload macOS Intel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-Intel-v2.0.0
-          path: Echolicense-macOS-Intel-v2.0.0.dmg
+          name: Echolicense-macOS-Intel-v2.1.0
+          path: Echolicense-macOS-Intel-v2.1.0.dmg
 
   publish-release:
     needs: [build-android, build-windows-pc, build-macos-arm64, build-macos-intel]
@@ -287,18 +287,18 @@ jobs:
         with:
           path: release-files
 
-      - name: Publish Official GitHub Release v2.0.0
+      - name: Publish Official GitHub Release v2.1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: "Echolicense VPN v2.0.0 (Android + Windows + macOS)"
+          tag_name: v2.1.0
+          name: "Echolicense VPN v2.1.0 (Android + Windows + macOS)"
           body: |
-            ## Echolicense VPN v2.0.0 Official Release
-            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.0.0.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
-            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.0.0.dmg`
-            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.0.0.exe`) & Portable (`Echolicense-Windows-v2.0.0.zip`)
-            - **Android**: Signed Release APK (`Echolicense-Android-v2.0.0.apk`) & Google Play AAB (`Echolicense-Android-v2.0.0.aab`)
+            ## Echolicense VPN v2.1.0 Official Release
+            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.1.0.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
+            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.1.0.dmg`
+            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.1.0.exe`) & Portable (`Echolicense-Windows-v2.1.0.zip`)
+            - **Android**: Signed Release APK (`Echolicense-Android-v2.1.0.apk`) & Google Play AAB (`Echolicense-Android-v2.1.0.aab`)
           files: |
-            release-files/Echolicense-Android-v2.0.0/*
-            release-files/Echolicense-Windows-v2.0.0/*
+            release-files/Echolicense-Android-v2.1.0/*
+            release-files/Echolicense-Windows-v2.1.0/*
             release-files/Echolicense-macOS-*/*

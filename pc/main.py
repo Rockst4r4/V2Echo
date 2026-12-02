@@ -68,7 +68,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -2701,7 +2701,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.0.0",
+        title="Echolicense VPN v2.1.0",
         url=index_html,
         js_api=api,
         width=445,

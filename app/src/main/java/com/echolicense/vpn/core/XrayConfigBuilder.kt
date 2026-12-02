@@ -133,6 +133,7 @@ object XrayConfigBuilder {
         }
         addedDns.add("1.1.1.1")
         addedDns.add("8.8.8.8")
+        addedDns.add("tcp://1.1.1.1")
         addedDns.forEach { dnsServers.put(it) }
 
         if (aiFallbackProfile != null && aiFallbackProfile.id != profile.id) {
@@ -241,15 +242,43 @@ object XrayConfigBuilder {
             )
         }
 
-        if (profile.protocol != VpnProtocol.WIREGUARD) {
+        if (profile.protocol != VpnProtocol.WIREGUARD && profile.isAiPro()) {
             rules.put(
                 JSONObject()
                     .put("type", "field")
                     .put("network", "udp")
                     .put("port", 443)
+                    .put("domain", buildAiDomainsArray(hasAiGeoFile))
                     .put("outboundTag", "block")
             )
         }
+
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                .put(
+                    "ip",
+                    JSONArray()
+                        .put("10.10.34.34/32")
+                        .put("10.10.34.35/32")
+                        .put("10.10.34.36/32")
+                )
+                .put("outboundTag", "block")
+        )
+
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                .put(
+                    "domain",
+                    JSONArray()
+                        .put("domain:whatsapp.net")
+                        .put("domain:whatsapp.com")
+                        .put("domain:wa.me")
+                        .put("domain:whatsapp.org")
+                )
+                .put("outboundTag", "proxy")
+        )
 
         val privateIps = if (hasGeoFiles) {
             JSONArray().put("geoip:private")

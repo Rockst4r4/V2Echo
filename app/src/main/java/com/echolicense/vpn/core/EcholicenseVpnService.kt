@@ -222,7 +222,7 @@ class EcholicenseVpnService : VpnService() {
         val builder = Builder()
             .setSession("Echolicense VPN")
             .setMtu(mtu)
-            .addAddress("10.10.10.2", 30)
+            .addAddress("26.26.26.1", 30)
             .addRoute("0.0.0.0", 0)
             .addDnsServer(safeDnsIp)
             .addDnsServer("1.0.0.1")
@@ -252,7 +252,6 @@ class EcholicenseVpnService : VpnService() {
 
         tunInterface = builder.apply {
                 if (stSplit.lanMirrorBypassEnabled) {
-                    runCatching { allowBypass() }
                     if (!onlyMode) {
                         com.echolicense.vpn.data.IranSplitTunnel.getInstalledLanMirrorPackages(this@EcholicenseVpnService).forEach { pkg ->
                             runCatching { addDisallowedApplication(pkg) }
@@ -260,7 +259,6 @@ class EcholicenseVpnService : VpnService() {
                     }
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                         listOf(
-                            "10.0.0.0" to 8,
                             "169.254.0.0" to 16,
                             "172.16.0.0" to 12,
                             "192.168.0.0" to 16,
