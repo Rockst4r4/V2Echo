@@ -16,7 +16,6 @@ object SmartDnsManager {
         DnsProvider("Cloudflare", "1.1.1.1", "https://1.1.1.1/dns-query"),
         DnsProvider("Quad9", "9.9.9.9", "https://dns.quad9.net/dns-query"),
         DnsProvider("Google", "8.8.8.8", "https://dns.google/dns-query"),
-        DnsProvider("AdGuard", "94.140.14.14", "https://dns.adguard-dns.com/dns-query"),
         DnsProvider("OpenDNS", "208.67.222.222", "https://doh.opendns.com/dns-query"),
         DnsProvider("Cloudflare Alt", "1.0.0.1", "https://1.0.0.1/dns-query")
     )

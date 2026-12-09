@@ -68,7 +68,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -652,7 +652,7 @@ class EcholicenseApi:
             return False
         if self._state.get("splitApps"):
             return False
-        dns_ip = "94.140.14.14" if self._state.get("adBlocker") and not (self._state.get("manualDns") or "").strip() else dns_addr
+        dns_ip = dns_addr if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", (dns_addr or "").strip()) else "1.1.1.1"
         conf_text = self._build_native_wg_conf(srv["rawConfig"], dns_ip, mtu)
         if not conf_text:
             return False
@@ -727,16 +727,41 @@ class EcholicenseApi:
             pass
         return 1280 if proto.upper() == "WIREGUARD" else 1360
 
+    def _resolve_local_direct_dns(self) -> str:
+        candidates = []
+        gw = self._phys_gw or self._detect_default_gateway()
+        if gw and re.match(r"^\d{1,3}(\.\d{1,3}){3}$", gw):
+            candidates.append(gw)
+        candidates.extend(["8.8.8.8", "1.1.1.1", "217.218.127.127", "178.22.122.100"])
+        for ip in candidates:
+            if self._probe_udp_dns(ip, timeout=0.45) > 0:
+                return ip
+        return "8.8.8.8"
+
+    def _ensure_windows_firewall_rules(self, singbox_bin: Path):
+        if os.name != "nt":
+            return
+        targets = [("EcholicenseSingBox", str(singbox_bin))]
+        if getattr(sys, "frozen", False):
+            targets.append(("EcholicenseApp", str(Path(sys.executable))))
+        for rule_name, exe_path in targets:
+            self._run_hidden(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"])
+            for direction in ("in", "out"):
+                self._run_hidden([
+                    "netsh", "advfirewall", "firewall", "add", "rule",
+                    f"name={rule_name}", f"dir={direction}", "action=allow",
+                    f"program={exe_path}", "enable=yes", "profile=any"
+                ])
+
     def _resolve_dns(self) -> tuple[str, str]:
         manual = (self._state.get("manualDns") or "").strip()
         if manual:
             return ("Manual DNS", manual)
-        if self._state.get("adBlocker"):
-            return ("AdGuard AdBlock", "https://dns.adguard-dns.com/dns-query")
+        ad_suffix = " + AdBlock" if self._state.get("adBlocker") else ""
         providers = [
-            ("Cloudflare", "1.1.1.1", "https://1.1.1.1/dns-query"),
-            ("Quad9", "9.9.9.9", "https://dns.quad9.net/dns-query"),
-            ("Google", "8.8.8.8", "https://dns.google/dns-query"),
+            (f"Cloudflare{ad_suffix}", "1.1.1.1", "tcp://1.1.1.1"),
+            (f"Google{ad_suffix}", "8.8.8.8", "tcp://8.8.8.8"),
+            (f"Quad9{ad_suffix}", "9.9.9.9", "tcp://9.9.9.9"),
         ]
 
         def _check(item):
@@ -754,7 +779,7 @@ class EcholicenseApi:
                         return res
         except Exception:
             pass
-        return ("Cloudflare", "https://1.1.1.1/dns-query")
+        return (f"Cloudflare{ad_suffix}", "tcp://1.1.1.1")
 
 
     def _detect_default_gateway(self) -> str | None:
@@ -1006,6 +1031,10 @@ class EcholicenseApi:
         ms = self._probe_http_rtt("cp.cloudflare.com", path="/generate_204")
         if ms > 0:
             return ms
+        if not getattr(self, "_native_wg_active", False) and self._active_port:
+            ms = self._probe_http_rtt("1.1.1.1", proxy_port=self._active_port)
+            if ms > 0:
+                return ms
         return self._probe_udp_dns("1.1.1.1")
 
     @staticmethod
@@ -1790,7 +1819,7 @@ class EcholicenseApi:
 
         self._active_port = find_free_port(SOCKS_PORT)
         mode = self._state.get("mode", "tun")
-        stacks_to_try = ["system", "mixed", "gvisor"] if mode == "tun" else ["system"]
+        stacks_to_try = ["gvisor", "mixed", "system"] if mode == "tun" else ["system"]
         cfg_path = self._data_dir / "active_config.json"
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -1814,7 +1843,14 @@ class EcholicenseApi:
         last_err = "Core failed to start (run as Admin for TUN)"
         started = False
 
+        local_direct_dns = self._resolve_local_direct_dns()
+        if os.name == "nt":
+            self._ensure_windows_firewall_rules(singbox_bin)
         if mode == "tun":
+            if os.name == "nt" and not (get_app_dir() / "wintun.dll").exists():
+                self._state["connectionState"] = "ERROR"
+                self._state["statusMessage"] = "wintun.dll missing (check Antivirus or reinstall)"
+                return self.get_state()
             self._add_direct_probe_route()
 
         for stack in stacks_to_try:
@@ -1832,17 +1868,15 @@ class EcholicenseApi:
                 tun_stack=stack,
                 app_dir=str(get_app_dir()),
                 ai_profile=ai_route_srv,
+                local_dns=local_direct_dns,
             )
             if isinstance(cfg, dict):
                 for inb in cfg.get("inbounds", []):
                     if isinstance(inb, dict) and inb.get("type") == "tun":
-                        if "route_exclude_address" in inb:
-                            if "1.0.0.1/32" not in inb["route_exclude_address"]:
-                                inb["route_exclude_address"].append("1.0.0.1/32")
-                        else:
-                            excl = inb.setdefault("inet4_route_exclude_address", [])
-                            if "1.0.0.1/32" not in excl:
-                                excl.append("1.0.0.1/32")
+                        inb.pop("inet4_route_exclude_address", None)
+                        excl = inb.setdefault("route_exclude_address", [])
+                        if "1.0.0.1/32" not in excl:
+                            excl.append("1.0.0.1/32")
                 if isinstance(cfg.get("route"), dict):
                     rules = cfg["route"].setdefault("rules", [])
                     rules.insert(0, {"ip_cidr": ["1.0.0.1/32"], "outbound": "direct"})
@@ -2701,7 +2735,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.1.0",
+        title="Echolicense VPN v2.1.1",
         url=index_html,
         js_api=api,
         width=445,

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.*
 import com.echolicense.vpn.core.VpnStateManager
 import com.echolicense.vpn.data.ConnectionState
+import com.echolicense.vpn.data.SubscriptionCacheStore
 import com.echolicense.vpn.data.SubscriptionRepository
 import java.util.concurrent.TimeUnit
 
@@ -49,18 +50,16 @@ class SubscriptionAutoUpdateWorker(
             val now = System.currentTimeMillis()
             prefs.edit().putLong(KEY_LAST_SUB_UPDATED_AT, now).apply()
 
+            var savedChoice = VpnStateManager.state.value.activeServer
             VpnStateManager.update { state ->
-                val currentActive = state.activeServer
-                val matchedActive = if (state.connectionState == ConnectionState.CONNECTED && currentActive != null) {
-                    sorted.firstOrNull { it.name == currentActive.name }
-                        ?: sorted.firstOrNull { it.host == currentActive.host && it.port == currentActive.port }
-                        ?: currentActive
-                } else if (state.aiProOnly) {
-                    sorted.firstOrNull { it.isAiPro() } ?: sorted.firstOrNull()
-                } else {
-                    sorted.firstOrNull()
-                }
-
+                val matchedActive = SubscriptionCacheStore.resolveActiveServer(
+                    applicationContext,
+                    sorted,
+                    state.activeServer,
+                    state.aiProOnly,
+                    state.gamingOnly
+                )
+                savedChoice = matchedActive
                 state.copy(
                     subscriptionInfo = subInfo,
                     servers = sorted,
@@ -68,6 +67,9 @@ class SubscriptionAutoUpdateWorker(
                     lastSubUpdatedAt = now
                 )
             }
+            SubscriptionCacheStore.saveServers(applicationContext, VpnStateManager.state.value.activeSubscriptionId, sorted)
+            SubscriptionCacheStore.saveSubInfo(applicationContext, subInfo)
+            SubscriptionCacheStore.saveSelectedServer(applicationContext, savedChoice)
 
             TrafficAlertWorker.evaluateAndNotify(applicationContext, subInfo)
             Result.success()

@@ -1,5 +1,7 @@
 package com.echolicense.vpn
 
+import com.echolicense.vpn.data.SubscriptionCacheStore
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -170,9 +172,24 @@ class MainActivity : ComponentActivity() {
             saveSubscriptions(subs, activeSubId)
         }
         val activeSub = subs.firstOrNull { it.id == activeSubId } ?: subs.firstOrNull()
+        val cachedServers = SubscriptionCacheStore.loadServers(this, activeSub?.id)
+        val cachedSubInfo = SubscriptionCacheStore.loadSubInfo(this)
 
-        VpnStateManager.update {
-            it.copy(
+        VpnStateManager.update { st ->
+            val effectiveServers = st.servers.ifEmpty { cachedServers }
+            val effectiveActive = if (st.servers.isNotEmpty() && st.activeServer != null) {
+                st.activeServer
+            } else {
+                SubscriptionCacheStore.resolveActiveServer(
+                    this,
+                    effectiveServers,
+                    st.activeServer,
+                    st.aiProOnly,
+                    st.gamingOnly
+                )
+            }
+            val effectiveInfo = if (st.subscriptionInfo.hasUserInfo) st.subscriptionInfo else (cachedSubInfo ?: st.subscriptionInfo)
+            st.copy(
                 language = savedLang,
                 adBlockerEnabled = savedAdBlock,
                 lanMirrorBypassEnabled = savedLanMirror,
@@ -187,7 +204,10 @@ class MainActivity : ComponentActivity() {
                 muxConfig = savedMux,
                 subscriptions = subs,
                 activeSubscriptionId = activeSub?.id,
-                currentSubUrl = activeSub?.url.orEmpty()
+                currentSubUrl = activeSub?.url.orEmpty(),
+                servers = effectiveServers,
+                activeServer = effectiveActive,
+                subscriptionInfo = effectiveInfo
             )
         }
 
@@ -200,11 +220,14 @@ class MainActivity : ComponentActivity() {
             VpnStateManager.update { it.copy(openUpdateDialogRequest = true) }
         }
         handleDeepLinkIntent(intent)
+        intent?.data = null
 
         if (activeSub != null) {
-            SubscriptionAutoUpdateWorker.schedule(this, replace = false)
-            if (VpnStateManager.state.value.servers.isEmpty()) {
-                loadSubscriptionUrl(activeSub.url)
+            if (activeSub.url.startsWith("http://", true) || activeSub.url.startsWith("https://", true)) {
+                SubscriptionAutoUpdateWorker.schedule(this, replace = false)
+                if (VpnStateManager.state.value.servers.isEmpty()) {
+                    loadSubscriptionUrl(activeSub.url)
+                }
             }
         }
 
@@ -230,6 +253,7 @@ class MainActivity : ComponentActivity() {
                         if (url.isNotBlank()) loadSubscriptionUrl(url)
                     },
                     onSelectServer = { srv ->
+                        SubscriptionCacheStore.saveSelectedServer(this@MainActivity, srv)
                         val wasConnected = VpnStateManager.state.value.connectionState == ConnectionState.CONNECTED
                         VpnStateManager.update { it.copy(activeServer = srv, vpnPingMs = -1, vpnJitterMs = -1, vpnPingHistory = emptyList(), vpnAttempts = emptyList()) }
                         if (wasConnected) dispatchVpnAction(EcholicenseVpnService.ACTION_RECONNECT)
@@ -357,39 +381,72 @@ class MainActivity : ComponentActivity() {
         list.forEach {
             arr.put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url))
         }
-        prefs.edit()
+        val activeUrl = list.firstOrNull { it.id == activeId }?.url.orEmpty()
+        val editor = prefs.edit()
             .putString(KEY_SUBS_JSON, arr.toString())
             .putString(KEY_ACTIVE_SUB_ID, activeId)
-            .apply()
+        if (activeUrl.startsWith("http://", true) || activeUrl.startsWith("https://", true)) {
+            editor.putString(TrafficAlertWorker.KEY_SUB_URL, activeUrl)
+        }
+        editor.commit()
     }
 
     private fun handleAddSubscription(name: String, input: String) {
+        val cleanInput = input.trim()
+        if (cleanInput.isBlank()) return
         val isEn = VpnStateManager.state.value.language == AppLanguage.EN
-        if (input.startsWith("http://", true) || input.startsWith("https://", true)) {
+        if (cleanInput.startsWith("http://", true) || cleanInput.startsWith("https://", true)) {
             val currentList = VpnStateManager.state.value.subscriptions.toMutableList()
-            val label = name.ifBlank { if (isEn) "Sub #${currentList.size + 1}" else "اشتراک #${currentList.size + 1}" }
-            val newItem = SubscriptionItem(UUID.randomUUID().toString(), label, input)
-            currentList.add(newItem)
-            saveSubscriptions(currentList, newItem.id)
+            val existing = currentList.firstOrNull { it.url.equals(cleanInput, ignoreCase = true) }
+            val targetItem = if (existing != null) {
+                existing
+            } else {
+                val label = name.trim().ifBlank { if (isEn) "Sub #${currentList.size + 1}" else "اشتراک #${currentList.size + 1}" }
+                SubscriptionItem(UUID.randomUUID().toString(), label, cleanInput).also { currentList.add(it) }
+            }
+            saveSubscriptions(currentList, targetItem.id)
             VpnStateManager.update {
                 it.copy(
                     subscriptions = currentList,
-                    activeSubscriptionId = newItem.id,
-                    currentSubUrl = newItem.url
+                    activeSubscriptionId = targetItem.id,
+                    currentSubUrl = targetItem.url
                 )
             }
-            loadSubscriptionUrl(newItem.url)
+            loadSubscriptionUrl(targetItem.url)
         } else {
-            val parsed = repo.parseSingleInput(input)
+            val parsed = repo.parseSingleInput(cleanInput)
+            if (parsed.isEmpty()) {
+                VpnStateManager.update {
+                    it.copy(statusMessage = if (isEn) "Invalid QR / config" else "کانفیگ یا QR نامعتبر است")
+                }
+                return
+            }
+            val currentList = VpnStateManager.state.value.subscriptions.toMutableList()
+            var activeId = VpnStateManager.state.value.activeSubscriptionId
+            var currentUrl = VpnStateManager.state.value.currentSubUrl
+            if (currentList.isEmpty() || activeId == null) {
+                val manualItem = SubscriptionItem(
+                    UUID.randomUUID().toString(),
+                    name.trim().ifBlank { if (isEn) "Manual Configs" else "کانفیگ‌های دستی" },
+                    "manual://local"
+                )
+                currentList.add(manualItem)
+                activeId = manualItem.id
+                currentUrl = manualItem.url
+                saveSubscriptions(currentList, activeId)
+            }
+            val merged = VpnStateManager.state.value.servers + parsed
+            val chosen = parsed.first()
+            SubscriptionCacheStore.saveServers(this, activeId, merged)
+            SubscriptionCacheStore.saveSelectedServer(this, chosen)
             VpnStateManager.update {
                 it.copy(
-                    servers = it.servers + parsed,
-                    activeServer = parsed.firstOrNull() ?: it.activeServer,
-                    statusMessage = if (parsed.isNotEmpty()) {
-                        if (isEn) "Config added" else "کانفیگ اضافه شد"
-                    } else {
-                        if (isEn) "Invalid QR / config" else "کانفیگ یا QR نامعتبر است"
-                    }
+                    subscriptions = currentList,
+                    activeSubscriptionId = activeId,
+                    currentSubUrl = currentUrl,
+                    servers = merged,
+                    activeServer = chosen,
+                    statusMessage = if (isEn) "Config added & saved" else "کانفیگ اضافه و ذخیره شد"
                 )
             }
         }
@@ -401,7 +458,9 @@ class MainActivity : ComponentActivity() {
         }
         saveSubscriptions(VpnStateManager.state.value.subscriptions, item.id)
         VpnStateManager.update { it.copy(activeSubscriptionId = item.id, currentSubUrl = item.url) }
-        loadSubscriptionUrl(item.url)
+        if (item.url.startsWith("http://", true) || item.url.startsWith("https://", true)) {
+            loadSubscriptionUrl(item.url)
+        }
     }
 
     private fun handleDeleteSubscription(item: SubscriptionItem) {
@@ -419,6 +478,7 @@ class MainActivity : ComponentActivity() {
         if (nextActive == null) {
             TrafficAlertWorker.cancel(this)
             SubscriptionAutoUpdateWorker.cancel(this)
+            SubscriptionCacheStore.clearAll(this)
             VpnStateManager.update {
                 it.copy(
                     subscriptions = updated,
@@ -438,11 +498,20 @@ class MainActivity : ComponentActivity() {
                     currentSubUrl = nextActive.url
                 )
             }
-            if (wasActive) loadSubscriptionUrl(nextActive.url)
+            if (wasActive && (nextActive.url.startsWith("http://", true) || nextActive.url.startsWith("https://", true))) {
+                loadSubscriptionUrl(nextActive.url)
+            }
         }
     }
 
     private fun loadSubscriptionUrl(url: String) {
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+            val isEn = VpnStateManager.state.value.language == AppLanguage.EN
+            VpnStateManager.update {
+                it.copy(statusMessage = if (isEn) "Manual config has no subscription URL" else "کانفیگ دستی لینک آپدیت ندارد")
+            }
+            return
+        }
         lifecycleScope.launch {
             val isEn = VpnStateManager.state.value.language == AppLanguage.EN
             VpnStateManager.update {
@@ -451,8 +520,17 @@ class MainActivity : ComponentActivity() {
             try {
                 val (subInfo, servers) = repo.fetchSubscription(url, this@MainActivity)
                 val sorted = repo.pingAllServers(servers)
+                val subId = VpnStateManager.state.value.activeSubscriptionId
+                var chosenServer: ServerProfile? = null
                 VpnStateManager.update { state ->
-                    val preferred = if (state.aiProOnly) sorted.firstOrNull { it.isAiPro() } else sorted.firstOrNull()
+                    val preferred = SubscriptionCacheStore.resolveActiveServer(
+                        this@MainActivity,
+                        sorted,
+                        state.activeServer,
+                        state.aiProOnly,
+                        state.gamingOnly
+                    )
+                    chosenServer = preferred
                     state.copy(
                         currentSubUrl = url,
                         subscriptionInfo = subInfo,
@@ -461,12 +539,29 @@ class MainActivity : ComponentActivity() {
                         statusMessage = if (isEn) "${sorted.size} servers ready" else "${sorted.size} سرور آماده اتصال"
                     )
                 }
+                SubscriptionCacheStore.saveServers(this@MainActivity, subId, sorted)
+                SubscriptionCacheStore.saveSubInfo(this@MainActivity, subInfo)
+                SubscriptionCacheStore.saveSelectedServer(this@MainActivity, chosenServer)
                 TrafficAlertWorker.schedule(this@MainActivity, url)
                 SubscriptionAutoUpdateWorker.schedule(this@MainActivity, replace = true)
                 TrafficAlertWorker.evaluateAndNotify(this@MainActivity, subInfo)
             } catch (e: Exception) {
-                VpnStateManager.update {
-                    it.copy(statusMessage = "${if (isEn) "Error" else "خطا"}: ${e.localizedMessage ?: "Invalid link"}")
+                VpnStateManager.update { state ->
+                    val fallbackServers = state.servers.ifEmpty {
+                        SubscriptionCacheStore.loadServers(this@MainActivity, state.activeSubscriptionId)
+                    }
+                    val fallbackActive = state.activeServer ?: SubscriptionCacheStore.resolveActiveServer(
+                        this@MainActivity,
+                        fallbackServers,
+                        null,
+                        state.aiProOnly,
+                        state.gamingOnly
+                    )
+                    state.copy(
+                        servers = fallbackServers,
+                        activeServer = fallbackActive,
+                        statusMessage = "${if (isEn) "Error" else "خطا"}: ${e.localizedMessage ?: "Invalid link"}"
+                    )
                 }
             }
         }

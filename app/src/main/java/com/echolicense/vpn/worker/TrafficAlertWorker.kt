@@ -3,6 +3,7 @@ package com.echolicense.vpn.worker
 import android.content.Context
 import androidx.work.*
 import com.echolicense.vpn.core.VpnStateManager
+import com.echolicense.vpn.data.SubscriptionCacheStore
 import com.echolicense.vpn.data.SubscriptionInfo
 import com.echolicense.vpn.data.SubscriptionRepository
 import java.util.Locale
@@ -69,6 +70,7 @@ class TrafficAlertWorker(
 
         return try {
             val (info, _) = SubscriptionRepository().fetchSubscription(subUrl, applicationContext)
+            SubscriptionCacheStore.saveSubInfo(applicationContext, info)
             VpnStateManager.update { it.copy(subscriptionInfo = info) }
             evaluateAndNotify(applicationContext, info)
             Result.success()

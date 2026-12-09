@@ -9,17 +9,21 @@ from urllib.parse import urlparse, parse_qs, unquote
 IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 AD_DOMAIN_SUFFIXES = [
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "pagead2.googlesyndication.com",
-    "ads.youtube.com",
-    "s0.2mdn.net",
-    "app-measurement.com",
     "admob.com",
     "unityads.unity3d.com",
     "applovin.com",
+    "vungle.com",
+    "chartboost.com",
+    "adcolony.com",
+    "inmobi.com",
+    "tapjoy.com",
+    "ironsrc.com",
+    "startappservice.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "yandexadexchange.net",
+    "an.yandex.ru",
 ]
 
 IRAN_EXTRA_SUFFIXES = [
@@ -344,21 +348,23 @@ def build_singbox_config(
     split_mode: str,
     split_apps: list[str],
     socks_port: int = 10808,
-    tun_stack: str = "system",
+    tun_stack: str = "gvisor",
     app_dir: str | None = None,
     ai_profile: dict | None = None,
+    local_dns: str = "8.8.8.8",
 ) -> dict:
     proxy_out = build_outbound(profile, mtu, mux_cfg)
     dns_remote = (dns_server or "").strip()
-    if not dns_remote:
-        dns_remote = "https://dns.adguard-dns.com/dns-query" if adblock else "https://1.1.1.1/dns-query"
+    if not dns_remote or "adguard-dns.com" in dns_remote.lower() or dns_remote in ("94.140.14.14", "94.140.15.15"):
+        dns_remote = "tcp://1.1.1.1"
 
     remote_dns_entry = {
         "tag": "remote",
         "address": dns_remote,
         "detour": "proxy",
     }
-    if not IPV4_RE.match(dns_remote):
+    parsed_dns_host = urlparse(dns_remote).hostname if "://" in dns_remote else dns_remote.split("/")[0].split(":")[0]
+    if parsed_dns_host and not IPV4_RE.match(parsed_dns_host) and ":" not in parsed_dns_host:
         remote_dns_entry["address_resolver"] = "local"
 
     base_dir = Path(app_dir) if app_dir else Path(".")
@@ -414,8 +420,10 @@ def build_singbox_config(
             "mtu": max(1200, min(1500, int(mtu))),
             "auto_route": True,
             "strict_route": False,
+            "endpoint_independent_nat": True,
             "stack": tun_stack,
             "sniff": True,
+            "route_exclude_address": ["1.0.0.1/32"],
         }
         if sys.platform != "darwin":
             tun_inb["interface_name"] = "EcholicenseTUN"
@@ -423,8 +431,10 @@ def build_singbox_config(
 
     route_rules = [
         {"protocol": "dns", "outbound": "dns-out"},
+        {"port": 53, "outbound": "dns-out"},
+        {"ip_cidr": ["10.10.34.34/32", "10.10.34.35/32", "10.10.34.36/32"], "outbound": "block"},
         {"ip_is_private": True, "outbound": "direct"},
-        {"process_name": ["EcholicenseVPN.exe", "EcholicenseVPN", "python.exe", "pythonw.exe", "python3"], "outbound": "direct"},
+        {"ip_cidr": ["1.1.1.1/32"], "outbound": "proxy"},
     ]
     if ai_out:
         if ai_rs_tags:
@@ -464,7 +474,7 @@ def build_singbox_config(
         "dns": {
             "servers": [
                 remote_dns_entry,
-                {"tag": "local", "address": "178.22.122.100", "detour": "direct"},
+                {"tag": "local", "address": (local_dns if IPV4_RE.match(local_dns or "") else "8.8.8.8"), "detour": "direct"},
                 {"tag": "block", "address": "rcode://success"},
             ],
             "rules": dns_rules,

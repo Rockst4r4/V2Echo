@@ -317,20 +317,21 @@ object XrayConfigBuilder {
 
         if (enableAdBlocker) {
             val adDomains = JSONArray()
-                .put("domain:doubleclick.net")
-                .put("domain:googlesyndication.com")
-                .put("domain:googleadservices.com")
-                .put("domain:adservice.google.com")
-                .put("domain:pagead2.googlesyndication.com")
-                .put("domain:ads.youtube.com")
-                .put("domain:s0.2mdn.net")
-                .put("domain:app-measurement.com")
                 .put("domain:admob.com")
                 .put("domain:unityads.unity3d.com")
                 .put("domain:applovin.com")
-            if (hasGeoFiles) {
-                adDomains.put("geosite:category-ads-all")
-            }
+                .put("domain:vungle.com")
+                .put("domain:chartboost.com")
+                .put("domain:adcolony.com")
+                .put("domain:inmobi.com")
+                .put("domain:tapjoy.com")
+                .put("domain:ironsrc.com")
+                .put("domain:startappservice.com")
+                .put("domain:popads.net")
+                .put("domain:popcash.net")
+                .put("domain:propellerads.com")
+                .put("domain:yandexadexchange.net")
+                .put("domain:an.yandex.ru")
             rules.put(
                 JSONObject()
                     .put("type", "field")
