@@ -1,12 +1,12 @@
 {
-  "id": 6,
+  "id": 101,
   "active": true,
   "target": "all",
   "push_notification": true,
   "show_banner": true,
-  "title": "تخفیف ویژه اکولایسنس فعال شد 🎁",
-  "message": "برای خرید یا تمدید اشتراک می‌تونید از کد تخفیف newapp داخل ربات تلگرام استفاده کنید.",
-  "promo_code": "newapp",
+  "title": "🎁 جشنواره پایان سال | کد تخفیف فعال شد!",
+  "message": "آخرین تخفیف سال ۲۰۲۶ فعال شد! برای خرید اشتراک جدید یا تمدید پلن فعلی، کد تخفیف زیر را در ربات وارد کنید.",
+  "promo_code": "last2026",
   "button_text": "ورود به ربات",
   "action_url": "https://t.me/echopress_bot",
   "bot_username": "echopress_bot"
