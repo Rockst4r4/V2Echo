@@ -68,7 +68,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -94,10 +94,271 @@ def find_free_port(preferred: int = 10808) -> int:
     return preferred
 
 
-def get_app_dir() -> Path:
+# ================= Portable Edition Runtime Engine =================
+import atexit as _atexit
+import shutil as _shutil
+import tempfile as _tempfile
+
+PORTABLE_BUILD = False
+_PORTABLE_CACHE: dict[str, object] = {}
+_ACTIVE_CONTROLLER_REF = None
+
+
+def _get_outer_exe_path() -> Path:
+    exe = Path(sys.executable).resolve()
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        try:
+            if exe.parent == Path(meipass).resolve() and getattr(sys, "orig_argv", None):
+                cand = Path(sys.orig_argv[0]).resolve()
+                if cand.exists():
+                    return cand
+        except Exception:
+            pass
+    return exe
+
+
+def _is_ephemeral_archive_dir(folder: Path) -> bool:
+    try:
+        tmp_root = Path(_tempfile.gettempdir()).resolve()
+        f_res = folder.resolve()
+        if tmp_root == f_res or tmp_root in f_res.parents:
+            rel_parts = f_res.relative_to(tmp_root).parts
+            for part in rel_parts:
+                if re.match(r"^(rar\$|7z|temp\d+_|wz[0-9a-f]+|bnz\.|_mei)|.*\.zip$", part, re.I):
+                    return True
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_portable_mode() -> bool:
+    if os.name != "nt":
+        return False
+    if "flag" in _PORTABLE_CACHE:
+        return bool(_PORTABLE_CACHE["flag"])
+    res = bool(PORTABLE_BUILD) or (os.environ.get("ECHOLICENSE_PORTABLE") == "1")
+    if not res and getattr(sys, "frozen", False):
+        exe_path = _get_outer_exe_path()
+        exe_dir = exe_path.parent
+        if "portable" in exe_path.stem.lower():
+            res = True
+        elif any((exe_dir / rel).exists() for rel in ("portable.flag", "data/portable.flag", "EcholicenseVPN_Data/portable.flag")):
+            res = True
+    _PORTABLE_CACHE["flag"] = res
+    return res
+
+
+def get_portable_data_dir() -> Path:
+    if "data_dir" in _PORTABLE_CACHE:
+        return _PORTABLE_CACHE["data_dir"]  # type: ignore[return-value]
+    base_dir = _get_outer_exe_path().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+    fallback = Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "EcholicenseVPN-Portable"
+
+    if _is_ephemeral_archive_dir(base_dir):
+        fallback.mkdir(parents=True, exist_ok=True)
+        _PORTABLE_CACHE["data_dir"] = fallback
+        return fallback
+
+    if (base_dir / "data").is_dir() or "echolicense" in base_dir.name.lower():
+        cand = base_dir / "data"
+    else:
+        cand = base_dir / "EcholicenseVPN_Data"
+
+    try:
+        cand.mkdir(parents=True, exist_ok=True)
+        probe = cand / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        _PORTABLE_CACHE["data_dir"] = cand
+        return cand
+    except Exception:
+        fallback.mkdir(parents=True, exist_ok=True)
+        _PORTABLE_CACHE["data_dir"] = fallback
+        return fallback
+
+
+def _terminate_orphan_core_procs(core_dir: Path) -> None:
+    try:
+        core_norm = str(core_dir.resolve()).lower()
+        for proc in psutil.process_iter(["name", "exe"]):
+            try:
+                pname = (proc.info.get("name") or "").lower()
+                pexe = (proc.info.get("exe") or "").lower()
+                if pname in ("sing-box.exe", "wireguard.exe") and pexe.startswith(core_norm):
+                    proc.terminate()
+                    proc.wait(timeout=2)
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def ensure_portable_core_dir() -> Path:
+    if "core_dir" in _PORTABLE_CACHE:
+        return _PORTABLE_CACHE["core_dir"]  # type: ignore[return-value]
+
+    outer_dir = _get_outer_exe_path().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+    if (not _is_ephemeral_archive_dir(outer_dir)) and (outer_dir / "sing-box.exe").exists() and (outer_dir / "wintun.dll").exists():
+        _PORTABLE_CACHE["core_dir"] = outer_dir
+        return outer_dir
+
+    meipass = Path(getattr(sys, "_MEIPASS", str(outer_dir)))
+    payload_dir = meipass / "portable_payload"
+    if not payload_dir.is_dir():
+        _PORTABLE_CACHE["core_dir"] = outer_dir
+        return outer_dir
+
+    core_dir = get_portable_data_dir() / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    stamp_file = core_dir / ".build_stamp"
+    expected_stamp = str(globals().get("BUILD_EPOCH", 0))
+
+    if (
+        stamp_file.exists()
+        and stamp_file.read_text(encoding="utf-8", errors="ignore").strip() == expected_stamp
+        and (core_dir / "sing-box.exe").exists()
+        and (core_dir / "wintun.dll").exists()
+    ):
+        _PORTABLE_CACHE["core_dir"] = core_dir
+        return core_dir
+
+    killed_once = False
+    for src in payload_dir.iterdir():
+        if not src.is_file():
+            continue
+        dst = core_dir / src.name
+        if dst.exists() and dst.stat().st_size == src.stat().st_size and expected_stamp != "0":
+            try:
+                if stamp_file.exists() and stamp_file.read_text(encoding="utf-8", errors="ignore").strip() == expected_stamp:
+                    continue
+            except Exception:
+                pass
+        tmp = core_dir / f"{src.name}.tmp"
+        _shutil.copy2(src, tmp)
+        try:
+            os.replace(tmp, dst)
+        except PermissionError:
+            if not killed_once:
+                _terminate_orphan_core_procs(core_dir)
+                killed_once = True
+                time.sleep(0.25)
+            try:
+                os.replace(tmp, dst)
+            except Exception:
+                tmp.unlink(missing_ok=True)
+
+    try:
+        stamp_file.write_text(expected_stamp, encoding="utf-8")
+    except Exception:
+        pass
+    _PORTABLE_CACHE["core_dir"] = core_dir
+    return core_dir
+
+
+def _apply_portable_startup_registry(enabled: bool) -> None:
+    if os.name != "nt" or not winreg:
+        return
+    reg_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    val_name = "EcholicenseVPN_Portable"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled and getattr(sys, "frozen", False):
+                winreg.SetValueEx(key, val_name, 0, winreg.REG_SZ, f'"{_get_outer_exe_path()}"')
+            else:
+                try:
+                    winreg.DeleteValue(key, val_name)
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+
+
+def _cleanup_portable_host_traces() -> None:
+    if not is_portable_mode():
+        return
+    ctrl = globals().get("_ACTIVE_CONTROLLER_REF")
+    if ctrl is not None:
+        try:
+            if ctrl._state.get("connectionState") != "DISCONNECTED":
+                ctrl.disconnect(keep_killswitch=False)
+        except Exception:
+            pass
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    for rule_name in ("EcholicenseSingBoxPortable", "EcholicenseAppPortable"):
+        try:
+            subprocess.run(
+                ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"],
+                capture_output=True, creationflags=flags, timeout=3
+            )
+        except Exception:
+            pass
+
+
+def install_portable_self_update(new_exe_path: Path) -> bool:
+    if not is_portable_mode() or not getattr(sys, "frozen", False):
+        return False
+    target_exe = _get_outer_exe_path()
+    if not new_exe_path.exists() or new_exe_path.stat().st_size < 4 * 1024 * 1024:
+        return False
+    ctrl = globals().get("_ACTIVE_CONTROLLER_REF")
+    if ctrl is not None:
+        try:
+            ctrl.disconnect(keep_killswitch=False)
+        except Exception:
+            pass
+    pid = os.getpid()
+    bat_path = Path(_tempfile.gettempdir()) / f"echo_portable_upd_{pid}.cmd"
+    bat_lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "for /L %%i in (1,1,20) do (",
+        f'  tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL',
+        "  if errorlevel 1 goto :do_copy",
+        "  ping 127.0.0.1 -n 2 >nul",
+        ")",
+        ":do_copy",
+        f'move /Y "{new_exe_path}" "{target_exe}" >nul 2>&1',
+        f'if exist "{new_exe_path}" copy /Y "{new_exe_path}" "{target_exe}" >nul 2>&1',
+        f'del /F /Q "{new_exe_path}" >nul 2>&1',
+        f'start "" "{target_exe}"',
+        'del /F /Q "%~f0" >nul 2>&1',
+        "",
+    ]
+    bat_path.write_text("\r\n".join(bat_lines), encoding="utf-8")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(["cmd.exe", "/c", str(bat_path)], creationflags=flags, close_fds=True)
+    os._exit(0)
+
+
+def _configure_portable_environment() -> None:
+    if not is_portable_mode():
+        return
+    try:
+        d = get_portable_data_dir()
+        wv = d / "webview"
+        if str(wv).startswith(os.sep * 2):
+            wv = Path(os.environ.get("LOCALAPPDATA") or _tempfile.gettempdir()) / "EcholicenseVPN-Portable" / "webview"
+        wv.mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(wv))
+    except Exception:
+        pass
+
+
+_configure_portable_environment()
+_atexit.register(_cleanup_portable_host_traces)
+# ===================================================================
+
+def _orig_get_app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
+def get_app_dir() -> Path:
+    if is_portable_mode():
+        return ensure_portable_core_dir()
+    return _orig_get_app_dir()
 
 
 def get_resource_dir() -> Path:
@@ -384,7 +645,13 @@ def parse_userinfo(header: str) -> dict:
 
 class EcholicenseApi:
     def __init__(self):
-        self._data_dir = get_data_dir()
+        global _ACTIVE_CONTROLLER_REF
+        _ACTIVE_CONTROLLER_REF = self
+        if is_portable_mode():
+            self._data_dir = get_portable_data_dir()
+            self._data_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            self._data_dir = get_data_dir()
         self._state_file = self._data_dir / "state.json"
         self._log_file = self._data_dir / "core.log"
         self._proc: subprocess.Popen | None = None
@@ -491,12 +758,15 @@ class EcholicenseApi:
 
     def _load_saved_state(self) -> dict:
         st = self._default_state()
+        if is_portable_mode():
+            st["startupApp"] = False
         if self._state_file.exists():
             try:
                 saved = json.loads(self._state_file.read_text(encoding="utf-8"))
                 st.update(saved)
             except Exception:
                 pass
+        st["isPortable"] = is_portable_mode()
         return st
 
     def _save_state(self):
@@ -539,6 +809,9 @@ class EcholicenseApi:
             pass
 
     def _apply_startup_registry(self, enabled: bool):
+        if is_portable_mode():
+            _apply_portable_startup_registry(bool(enabled))
+            return
         if IS_MACOS and macos_support:
             exe = sys.executable if getattr(sys, "frozen", False) else None
             macos_support.set_autostart(bool(enabled), exe)
@@ -656,15 +929,28 @@ class EcholicenseApi:
         conf_text = self._build_native_wg_conf(srv["rawConfig"], dns_ip, mtu)
         if not conf_text:
             return False
-        conf_dir = Path(os.environ.get("ProgramData", str(self._data_dir))) / APP_NAME
-        conf_dir.mkdir(parents=True, exist_ok=True)
-        conf_path = conf_dir / f"{WG_TUNNEL_NAME}.conf"
-        conf_path.write_text(conf_text, encoding="utf-8")
-
         self._run_hidden([str(wg_exe), "/uninstalltunnelservice", WG_TUNNEL_NAME])
         time.sleep(0.4)
-        rc = self._run_hidden([str(wg_exe), "/installtunnelservice", str(conf_path)])
-        if rc != 0:
+        rc = 1
+        conf_path = None
+        cand_dirs = []
+        if is_portable_mode() and str(self._data_dir).isascii() and not str(self._data_dir).startswith(os.sep * 2):
+            cand_dirs.append(self._data_dir / "wg_runtime")
+        cand_dirs.append(Path(os.environ.get("ProgramData", str(self._data_dir))) / (f"{APP_NAME}_Portable" if is_portable_mode() else APP_NAME))
+        for cdir in cand_dirs:
+            try:
+                cdir.mkdir(parents=True, exist_ok=True)
+                cpath = cdir / f"{WG_TUNNEL_NAME}.conf"
+                cpath.write_text(conf_text, encoding="utf-8")
+                rc = self._run_hidden([str(wg_exe), "/installtunnelservice", str(cpath)])
+                if rc == 0:
+                    conf_path = cpath
+                    self._wg_conf_path = cpath
+                    break
+                cpath.unlink(missing_ok=True)
+            except Exception:
+                continue
+        if rc != 0 or conf_path is None:
             self._log_file.write_text(f"Native WireGuard install failed (rc={rc}), falling back to sing-box\n", encoding="utf-8")
             return False
         time.sleep(1.0)
@@ -678,7 +964,20 @@ class EcholicenseApi:
         wg_exe = get_app_dir() / "wireguard.exe"
         if wg_exe.exists() and self._native_wg_active:
             self._run_hidden([str(wg_exe), "/uninstalltunnelservice", WG_TUNNEL_NAME])
+            time.sleep(0.2)
         self._native_wg_active = False
+        for p_cand in (
+            getattr(self, "_wg_conf_path", None),
+            self._data_dir / "wg_runtime" / f"{WG_TUNNEL_NAME}.conf",
+            Path(os.environ.get("ProgramData", str(self._data_dir))) / f"{APP_NAME}_Portable" / f"{WG_TUNNEL_NAME}.conf",
+        ):
+            if p_cand:
+                try:
+                    Path(p_cand).unlink(missing_ok=True)
+                    if Path(p_cand).parent.name in ("wg_runtime", f"{APP_NAME}_Portable"):
+                        Path(p_cand).parent.rmdir()
+                except Exception:
+                    pass
 
     def _capture_physical_interface(self):
         if os.name != "nt":
@@ -741,9 +1040,10 @@ class EcholicenseApi:
     def _ensure_windows_firewall_rules(self, singbox_bin: Path):
         if os.name != "nt":
             return
-        targets = [("EcholicenseSingBox", str(singbox_bin))]
+        fw_sfx = "Portable" if is_portable_mode() else ""
+        targets = [(f"EcholicenseSingBox{fw_sfx}", str(singbox_bin))]
         if getattr(sys, "frozen", False):
-            targets.append(("EcholicenseApp", str(Path(sys.executable))))
+            targets.append((f"EcholicenseApp{fw_sfx}", str(_get_outer_exe_path())))
         for rule_name, exe_path in targets:
             self._run_hidden(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"])
             for direction in ("in", "out"):
@@ -1965,7 +2265,7 @@ class EcholicenseApi:
         self._maybe_auto_sync_tz(srv)
         self._connected_at = time.time()
         self._state["connectionState"] = "CONNECTED"
-        mode_lbl = "TUN (Real Ping)" if mode == "tun" else "System Proxy"
+        mode_lbl = ("TUN (Real Ping)" if mode == "tun" else "System Proxy") + (" • Portable" if is_portable_mode() else "")
         self._state["statusMessage"] = f"Connected • {mode_lbl} • MTU {mtu}"
         threading.Thread(target=self._delayed_fetch_announcement, daemon=True).start()
         self._save_state()
@@ -2217,7 +2517,7 @@ class EcholicenseApi:
         for p in psutil.process_iter(["name"]):
             try:
                 name = (p.info.get("name") or "").strip()
-                if name.lower().endswith(".exe") and name.lower() not in ignore:
+                if (name.lower().endswith(".exe") and (("portable" in name.lower()) if is_portable_mode() else ("portable" not in name.lower()))) and name.lower() not in ignore:
                     found.add(name)
             except Exception:
                 continue
@@ -2735,7 +3035,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.1.1",
+        title="Echolicense VPN v2.1.2",
         url=index_html,
         js_api=api,
         width=445,

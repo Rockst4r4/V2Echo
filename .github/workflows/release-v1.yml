@@ -1,4 +1,4 @@
-name: Echolicense v2.1.1 Official Release (Android + Windows + macOS)
+name: Echolicense v2.1.2 Official Release (Android + Windows + macOS)
 
 on:
   push:
@@ -108,16 +108,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle assembleRelease bundleRelease
-          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.1.1.apk
-          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.1.1.aab
+          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.1.2.apk
+          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.1.2.aab
 
       - name: Upload Android Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Android-v2.1.1
+          name: Echolicense-Android-v2.1.2
           path: |
-            Echolicense-Android-v2.1.1.apk
-            Echolicense-Android-v2.1.1.aab
+            Echolicense-Android-v2.1.2.apk
+            Echolicense-Android-v2.1.2.aab
 
   build-windows-pc:
     runs-on: windows-latest
@@ -175,7 +175,7 @@ jobs:
             if (Test-Path $opt) { Copy-Item $opt -Destination "release_pkg\" }
           }
           Get-ChildItem -Filter "*.srs" -ErrorAction SilentlyContinue | Copy-Item -Destination "release_pkg\" -Force
-          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.1.1.zip" -Force
+          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.1.2.zip" -Force
 
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -187,16 +187,86 @@ jobs:
               $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
             }
           }
-          & $iscc "/DAppVersion=2.1.1" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
+          & $iscc "/DAppVersion=2.1.2" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+
+      - name: Build Windows Portable Edition (.exe & .zip)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pcDir = if (Test-Path "main.py") { (Get-Location).Path } elseif (Test-Path "pc\main.py") { (Resolve-Path "pc").Path } else { throw "pc/main.py not found" }
+          Push-Location $pcDir
+          try {
+            $repoRoot = (Resolve-Path "..").Path
+            New-Item -ItemType Directory -Force -Path "portable_payload" | Out-Null
+            $searchDirs = @("release_pkg", ".", "dist\EcholicenseVPN", "build_pkg")
+            foreach ($reqBin in @("sing-box.exe", "wintun.dll")) {
+              $found = $null
+              foreach ($sd in $searchDirs) {
+                $cand = Join-Path $sd $reqBin
+                if (Test-Path $cand) { $found = $cand; break }
+              }
+              if (-not $found) {
+                $hit = Get-ChildItem -Path $pcDir -Filter $reqBin -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { $found = $hit.FullName }
+              }
+              if (-not $found) { throw "Required binary missing for Portable build: $reqBin" }
+              Copy-Item $found -Destination "portable_payload\$reqBin" -Force
+            }
+            foreach ($optBin in @("wireguard.exe", "tunnel.dll", "wireguard.dll")) {
+              foreach ($sd in $searchDirs) {
+                $cand = Join-Path $sd $optBin
+                if (Test-Path $cand) { Copy-Item $cand -Destination "portable_payload\$optBin" -Force; break }
+              }
+            }
+            foreach ($sd in $searchDirs) {
+              if (Test-Path $sd) {
+                Get-ChildItem -Path $sd -Filter "*.srs" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                  Copy-Item $_.FullName -Destination (Join-Path "portable_payload" $_.Name) -Force
+                }
+              }
+            }
+            python -c "import re; from pathlib import Path; p=Path('main.py'); t=p.read_text('utf-8'); nt,n=re.subn(r'PORTABLE_BUILD\s*=\s*False', 'PORTABLE_BUILD = True', t, count=1); assert n==1, 'PORTABLE_BUILD flag missing'; p.write_text(nt, 'utf-8')"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iconArgs = if (Test-Path "assets\icon.ico") { @("--icon", "assets\icon.ico") } else { @() }
+            $dataArgs = @("--add-data", "ui;ui", "--add-data", "portable_payload;portable_payload")
+            if (Test-Path "assets") { $dataArgs += @("--add-data", "assets;assets") }
+            pyinstaller --noconfirm --clean --onefile --noupx --windowed --uac-admin --name "EcholicenseVPN-Portable" @iconArgs @dataArgs main.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -c "import re; from pathlib import Path; p=Path('main.py'); p.write_text(re.sub(r'PORTABLE_BUILD\s*=\s*True', 'PORTABLE_BUILD = False', p.read_text('utf-8'), count=1), 'utf-8')"
+            $setupHits = @(Get-ChildItem -Path $repoRoot -Filter "Echolicense-Windows-Setup-*.exe" -Recurse -File -ErrorAction SilentlyContinue)
+            $outDirs = if ($setupHits.Count -gt 0) { $setupHits | ForEach-Object { $_.DirectoryName } | Select-Object -Unique } else { @($repoRoot) }
+            New-Item -ItemType Directory -Force -Path "portable_zip_pkg\EcholicenseVPN-Portable" | Out-Null
+            Copy-Item "dist\EcholicenseVPN-Portable.exe" -Destination "portable_zip_pkg\EcholicenseVPN-Portable\EcholicenseVPN-Portable.exe" -Force
+            Set-Content -Path "portable_zip_pkg\EcholicenseVPN-Portable\portable.flag" -Value "portable=1" -Encoding UTF8
+            $readmeLines = @(
+              "Echolicense VPN - Windows Portable Edition",
+              "==========================================",
+              "1. No installation required. Run EcholicenseVPN-Portable.exe directly.",
+              "2. All subscriptions, settings, and cache are saved locally in the 'data' folder next to the executable.",
+              "3. Can be moved freely across folders or USB drives without conflicting with the installed Setup version."
+            )
+            Set-Content -Path "portable_zip_pkg\EcholicenseVPN-Portable\README-Portable.txt" -Value ($readmeLines -join "`r`n") -Encoding UTF8
+            foreach ($od in $outDirs) {
+              Copy-Item "dist\EcholicenseVPN-Portable.exe" -Destination (Join-Path $od "Echolicense-Windows-Portable-v2.1.2.exe") -Force
+              $zipDest = Join-Path $od "Echolicense-Windows-Portable-v2.1.2.zip"
+              if (Test-Path $zipDest) { Remove-Item $zipDest -Force }
+              Compress-Archive -Path "portable_zip_pkg\*" -DestinationPath $zipDest -Force
+              Write-Host "Staged Portable artifacts in: $od"
+            }
+          } finally {
+            Pop-Location
+          }
       - name: Upload Windows PC Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Windows-v2.1.1
+          name: Echolicense-Windows-v2.1.2
           path: |
-            Echolicense-Windows-Setup-v2.1.1.exe
-            Echolicense-Windows-v2.1.1.zip
+            Echolicense-Windows-Setup-v2.1.2.exe
+            Echolicense-Windows-Portable-v2.1.2.exe
+            Echolicense-Windows-Portable-v2.1.2.zip
+            Echolicense-Windows-v2.1.2.zip
 
   build-macos-arm64:
     runs-on: macos-latest
@@ -230,13 +300,13 @@ jobs:
       - name: Build macOS Apple Silicon App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py AppleSilicon 2.1.1
+          python3 build_macos_dmg.py AppleSilicon 2.1.2
 
       - name: Upload macOS Apple Silicon Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-AppleSilicon-v2.1.1
-          path: Echolicense-macOS-AppleSilicon-v2.1.1.dmg
+          name: Echolicense-macOS-AppleSilicon-v2.1.2
+          path: Echolicense-macOS-AppleSilicon-v2.1.2.dmg
 
   build-macos-intel:
     runs-on: macos-15-intel
@@ -271,13 +341,13 @@ jobs:
       - name: Build macOS Intel App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py Intel 2.1.1
+          python3 build_macos_dmg.py Intel 2.1.2
 
       - name: Upload macOS Intel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-Intel-v2.1.1
-          path: Echolicense-macOS-Intel-v2.1.1.dmg
+          name: Echolicense-macOS-Intel-v2.1.2
+          path: Echolicense-macOS-Intel-v2.1.2.dmg
 
   publish-release:
     needs: [build-android, build-windows-pc, build-macos-arm64, build-macos-intel]
@@ -287,18 +357,18 @@ jobs:
         with:
           path: release-files
 
-      - name: Publish Official GitHub Release v2.1.1
+      - name: Publish Official GitHub Release v2.1.2
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.1
-          name: "Echolicense VPN v2.1.1 (Android + Windows + macOS)"
+          tag_name: v2.1.2
+          name: "Echolicense VPN v2.1.2 (Android + Windows + macOS)"
           body: |
-            ## Echolicense VPN v2.1.1 Official Release
-            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.1.1.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
-            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.1.1.dmg`
-            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.1.1.exe`) & Portable (`Echolicense-Windows-v2.1.1.zip`)
-            - **Android**: Signed Release APK (`Echolicense-Android-v2.1.1.apk`) & Google Play AAB (`Echolicense-Android-v2.1.1.aab`)
+            ## Echolicense VPN v2.1.2 Official Release
+            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.1.2.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
+            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.1.2.dmg`
+            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.1.2.exe`) & Portable (`Echolicense-Windows-v2.1.2.zip`)
+            - **Android**: Signed Release APK (`Echolicense-Android-v2.1.2.apk`) & Google Play AAB (`Echolicense-Android-v2.1.2.aab`)
           files: |
-            release-files/Echolicense-Android-v2.1.1/*
-            release-files/Echolicense-Windows-v2.1.1/*
+            release-files/Echolicense-Android-v2.1.2/*
+            release-files/Echolicense-Windows-v2.1.2/*
             release-files/Echolicense-macOS-*/*
