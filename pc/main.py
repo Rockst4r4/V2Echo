@@ -13,6 +13,37 @@ import socket
 import struct
 import subprocess
 import sys
+
+# --- Null-Safe & Windowed Stdio Runtime Guards ---
+import io as _echo_io
+import traceback as _echo_tb
+
+def _echo_nn(val, default):
+    return default if val is None else val
+
+if getattr(sys, "stdin", None) is None:
+    sys.stdin = _echo_io.StringIO()
+if getattr(sys, "stdout", None) is None:
+    sys.stdout = _echo_io.StringIO()
+if getattr(sys, "stderr", None) is None:
+    sys.stderr = _echo_io.StringIO()
+
+def _echo_extract_vmess_host(uri: str) -> str:
+    s = str(uri or "").strip()
+    if not s.lower().startswith("vmess://"):
+        return ""
+    try:
+        b64 = s[8:].split("#", 1)[0].strip()
+        b64 += "=" * ((4 - len(b64) % 4) % 4)
+        raw = base64.urlsafe_b64decode(b64.encode()).decode("utf-8", "ignore")
+        j = json.loads(raw)
+        if isinstance(j, dict):
+            return str(j.get("add") or "").strip()
+    except Exception:
+        pass
+    return ""
+# -------------------------------------------------
+
 import threading
 import time
 import uuid
@@ -68,7 +99,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.1.4"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -213,7 +244,7 @@ def ensure_portable_core_dir() -> Path:
     core_dir = get_portable_data_dir() / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
     stamp_file = core_dir / ".build_stamp"
-    expected_stamp = str(globals().get("BUILD_EPOCH", 0))
+    expected_stamp = str(_echo_nn(globals().get("BUILD_EPOCH"), 0))
 
     if (
         stamp_file.exists()
@@ -447,12 +478,12 @@ def parse_wireguard_uri(line: str) -> dict | None:
         host_part, query_raw = (after_at.split("?", 1) + [""])[:2]
         host, port = parse_endpoint(host_part.rstrip("/"))
         params = {k.lower(): unquote(v[0]) for k, v in parse_qs(query_raw).items() if v}
-        pub = params.get("publickey", "").strip()
+        pub = _echo_nn(params.get("publickey"), "").strip()
         if not pub:
             return None
-        addr = params.get("address", "10.0.0.2/32")
-        psk = params.get("presharedkey", "").strip()
-        reserved = params.get("reserved", "").strip()
+        addr = _echo_nn(params.get("address"), "10.0.0.2/32")
+        psk = _echo_nn(params.get("presharedkey"), "").strip()
+        reserved = _echo_nn(params.get("reserved"), "").strip()
         ep_fmt = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         lines = [
             "[Interface]",
@@ -616,8 +647,8 @@ def parse_servers(raw_text: str) -> list[dict]:
                     "name": name,
                     "protocol": "VMESS",
                     "rawConfig": line,
-                    "host": str(obj.get("add", "")),
-                    "port": int(obj.get("port", 443)),
+                    "host": str(_echo_nn(obj.get("add"), "")),
+                    "port": int(_echo_nn(obj.get("port"), 443)),
                     "pingMs": -1,
                     "isAiPro": is_ai_pro(name),
                     "isGaming": is_gaming(name, "VMESS"),
@@ -766,6 +797,10 @@ class EcholicenseApi:
                 st.update(saved)
             except Exception:
                 pass
+        if not isinstance(st.get("mux"), dict): st["mux"] = {}
+        if not isinstance(st.get("splitApps"), list): st["splitApps"] = []
+        if not isinstance(st.get("servers"), list): st["servers"] = []
+        else: st["servers"] = [s for s in st["servers"] if isinstance(s, dict)]
         st["isPortable"] = is_portable_mode()
         return st
 
@@ -1519,7 +1554,7 @@ class EcholicenseApi:
         while not self._quitting:
             try:
                 is_conn = self._state.get("connectionState") == "CONNECTED"
-                mode = self._state.get("mode", "tun")
+                mode = _echo_nn(self._state.get("mode"), "tun")
                 cur_srv_id = self._state.get("activeServerId") if is_conn else None
                 if cur_srv_id != last_srv_id:
                     last_srv_id = cur_srv_id
@@ -1574,15 +1609,15 @@ class EcholicenseApi:
                         "vpnHistory": list(self._vpn_hist) if is_conn else [],
                         "deltaMs": q["deltaMs"],
                         "deltaJitter": q["deltaJitter"],
-                        "packetLossPct": q.get("lossPct", 0),
-                        "congestionMs": q.get("congMs", 0),
+                        "packetLossPct": _echo_nn(q.get("lossPct"), 0),
+                        "congestionMs": _echo_nn(q.get("congMs"), 0),
                         "qualityScore": q["score"],
                         "qualityLevel": q["level"],
                         "qualityFa": q["fa"],
                         "qualityEn": q["en"],
                     }
                 # Smart Failover: جابه‌جایی خودکار هنگام قطعی متوالی تونل
-                if self._state.get("connectionState") == "CONNECTED" and self._state.get("smartFailover", True):
+                if self._state.get("connectionState") == "CONNECTED" and _echo_nn(self._state.get("smartFailover"), True):
                     if time.time() - self._connected_at >= 12.0:
                         if (self._live_ping.get("vpnMs") or -1) <= 0:
                             self._failover_streak += 1
@@ -1594,8 +1629,8 @@ class EcholicenseApi:
                                 self._last_failover_ts = time.time()
                                 self._failover_streak = 0
                                 self._state["activeServerId"] = nxt["id"]
-                                self._state["statusMessage"] = f"Failover → {nxt.get('name', 'Server')}"
-                                self._show_windows_toast("Echolicense Smart Failover", f"Switching to {nxt.get('name', 'backup server')}...")
+                                self._state["statusMessage"] = f"Failover → {_echo_nn(nxt.get('name'), 'Server')}"
+                                self._show_windows_toast("Echolicense Smart Failover", f"Switching to {_echo_nn(nxt.get('name'), 'backup server')}...")
                                 threading.Thread(target=self.connect, daemon=True).start()
                     else:
                         self._failover_streak = 0
@@ -1924,8 +1959,8 @@ class EcholicenseApi:
 
         aid = int(data.get("id") or 0)
         active = bool(data.get("active"))
-        show_banner = data.get("show_banner", True) is not False
-        push_enabled = data.get("push_notification", True) is not False
+        show_banner = _echo_nn(data.get("show_banner"), True) is not False
+        push_enabled = _echo_nn(data.get("push_notification"), True) is not False
 
         if active and show_banner and aid > 0 and aid != int(self._state.get("dismissedAnnouncementId") or 0):
             self._state["announcement"] = data
@@ -2089,7 +2124,7 @@ class EcholicenseApi:
             self._state["connectionState"] = "ERROR"
             self._state["statusMessage"] = f"Error: {exc}"
             try:
-                self._log_file.write_text(f"Connect exception: {exc}\n", encoding="utf-8")
+                self._log_file.write_text(f"Connect exception: {exc}\n{_echo_tb.format_exc()}\n", encoding="utf-8")
             except Exception:
                 pass
             return self.get_state()
@@ -2113,22 +2148,22 @@ class EcholicenseApi:
         self._state["statusMessage"] = "Optimizing DNS & MTU..."
 
         dns_name, dns_addr = self._resolve_dns()
-        mtu = self._detect_auto_mtu(srv["protocol"]) if self._state.get("autoMtu") else int(self._state.get("mtu", 1360))
+        mtu = self._detect_auto_mtu(str(srv.get("protocol") or "")) if self._state.get("autoMtu") else int(_echo_nn(self._state.get("mtu"), 1360))
         self._state["activeDns"] = dns_name
         self._state["mtu"] = mtu
 
         self._active_port = find_free_port(SOCKS_PORT)
-        mode = self._state.get("mode", "tun")
+        mode = _echo_nn(self._state.get("mode"), "tun")
         stacks_to_try = ["gvisor", "mixed", "system"] if mode == "tun" else ["system"]
         cfg_path = self._data_dir / "active_config.json"
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
         if self._state.get("killSwitch"):
-            self._apply_killswitch_rules(srv["host"])
+            self._apply_killswitch_rules(str(srv.get("host") or ""))
 
         # اجرای WireGuard روی درایور کرنل بومی برای پینگ واقعی ICMP در CMD (بدون <1ms فیک)
         ai_route_srv = self._find_ai_routing_server(srv)
-        if (not IS_MACOS) and mode == "tun" and srv.get("protocol", "").upper() == "WIREGUARD" and not self._state.get("splitApps") and not ai_route_srv:
+        if (not IS_MACOS) and mode == "tun" and _echo_nn(srv.get("protocol"), "").upper() == "WIREGUARD" and not self._state.get("splitApps") and not ai_route_srv:
             if self._start_native_wg(srv, dns_addr, mtu):
                 self._add_direct_probe_route()
                 self._set_windows_proxy(False)
@@ -2159,11 +2194,11 @@ class EcholicenseApi:
                 mode=mode,
                 dns_server=dns_addr,
                 mtu=mtu,
-                iran_split=bool(self._state.get("iranSplit", True)),
-                adblock=bool(self._state.get("adBlocker", True)),
-                mux_cfg=self._state.get("mux", {}),
-                split_mode=self._state.get("splitMode", "bypass"),
-                split_apps=self._state.get("splitApps", []),
+                iran_split=bool(_echo_nn(self._state.get("iranSplit"), True)),
+                adblock=bool(_echo_nn(self._state.get("adBlocker"), True)),
+                mux_cfg=_echo_nn(self._state.get("mux"), {}),
+                split_mode=_echo_nn(self._state.get("splitMode"), "bypass"),
+                split_apps=_echo_nn(self._state.get("splitApps"), []),
                 socks_port=self._active_port,
                 tun_stack=stack,
                 app_dir=str(get_app_dir()),
@@ -2171,14 +2206,16 @@ class EcholicenseApi:
                 local_dns=local_direct_dns,
             )
             if isinstance(cfg, dict):
-                for inb in cfg.get("inbounds", []):
+                for inb in _echo_nn(cfg.get("inbounds"), []):
                     if isinstance(inb, dict) and inb.get("type") == "tun":
                         inb.pop("inet4_route_exclude_address", None)
-                        excl = inb.setdefault("route_exclude_address", [])
+                        if not isinstance(inb.get("route_exclude_address"), list): inb["route_exclude_address"] = []
+                        excl = inb["route_exclude_address"]
                         if "1.0.0.1/32" not in excl:
                             excl.append("1.0.0.1/32")
                 if isinstance(cfg.get("route"), dict):
-                    rules = cfg["route"].setdefault("rules", [])
+                    if not isinstance(cfg["route"].get("rules"), list): cfg["route"]["rules"] = []
+                    rules = cfg["route"]["rules"]
                     rules.insert(0, {"ip_cidr": ["1.0.0.1/32"], "outbound": "direct"})
             cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
@@ -2531,7 +2568,7 @@ class EcholicenseApi:
         result = self._window.create_file_dialog(webview.OPEN_DIALOG, file_types=("Applications (*.exe)",))
         if result:
             exe_name = Path(result[0]).name
-            apps = list(self._state.get("splitApps", []))
+            apps = list(_echo_nn(self._state.get("splitApps"), []))
             if exe_name not in apps:
                 apps.append(exe_name)
                 self._state["splitApps"] = apps
@@ -2696,7 +2733,7 @@ class EcholicenseApi:
         from urllib.parse import urlparse, parse_qs, unquote
         try:
             u = urlparse((uri or "").strip())
-            if u.scheme.lower() != "echolicense":
+            if ((u.scheme) or '').lower() != "echolicense":
                 return self.get_state()
             qs = parse_qs(u.query)
             raw = (qs.get("url") or qs.get("sub") or qs.get("config") or [""])[0]
@@ -2766,10 +2803,10 @@ class EcholicenseApi:
     @staticmethod
     def _is_game_server(srv: dict) -> bool:
         nm = (srv.get("name") or "").lower()
-        return srv.get("protocol", "").upper() == "WIREGUARD" and any(k in nm for k in ("gaming", "game", "گیم"))
+        return _echo_nn(srv.get("protocol"), "").upper() == "WIREGUARD" and any(k in nm for k in ("gaming", "game", "گیم"))
 
     def _find_ai_routing_server(self, active_srv: dict):
-        if not self._state.get("smartAiRouting", False):
+        if not _echo_nn(self._state.get("smartAiRouting"), False):
             return None
         if self._is_ai_server(active_srv):
             return None
@@ -2789,7 +2826,7 @@ class EcholicenseApi:
                 or bool(us_re.search(low))
             )
 
-        cands = [c for c in (self._state.get("servers") or []) if c.get("id") != active_srv.get("id")]
+        cands = [c for c in (self._state.get("servers") or []) if isinstance(c, dict) and c.get("id") != active_srv.get("id")]
         for cand in cands:
             if self._is_ai_server(cand):
                 return cand
@@ -2927,7 +2964,7 @@ class EcholicenseApi:
             return
         if not (self._is_ai_server(srv) or self._state.get("smartAiRouting")):
             return
-        srv_name = srv.get("name", "")
+        srv_name = _echo_nn(srv.get("name"), "")
         smart_ai = bool(self._state.get("smartAiRouting"))
         if IS_MACOS and macos_support:
             threading.Thread(
@@ -2953,15 +2990,15 @@ class EcholicenseApi:
     def get_privacy_guard(self) -> dict:
         srv = self._get_active_server() or {}
         is_conn = self._state.get("connectionState") == "CONNECTED"
-        smart_ai = bool(self._state.get("smartAiRouting", False))
+        smart_ai = bool(_echo_nn(self._state.get("smartAiRouting"), False))
         if IS_MACOS and macos_support:
-            st = macos_support.get_privacy_guard_status(srv.get("name", ""), is_conn, smart_ai)
+            st = macos_support.get_privacy_guard_status(_echo_nn(srv.get("name"), ""), is_conn, smart_ai)
             st["platform"] = "macos"
-            st["autoTzSync"] = bool(self._state.get("autoTzSync", False))
+            st["autoTzSync"] = bool(_echo_nn(self._state.get("autoTzSync"), False))
             return st
         if os.name == "nt":
             sys_tz = self._win_get_timezone()
-            rec_tz = self._win_expected_timezone(srv.get("name", ""), smart_ai)
+            rec_tz = self._win_expected_timezone(_echo_nn(srv.get("name"), ""), smart_ai)
             orig_tz = self._win_load_tz_backup()
             low_tz = sys_tz.lower()
             is_iran_tz = ("iran" in low_tz) or ("tehran" in low_tz)
@@ -2976,17 +3013,17 @@ class EcholicenseApi:
                 "originalTimezone": orig_tz,
                 "quicGuard": True,
                 "dnsLeakGuard": True,
-                "autoTzSync": bool(self._state.get("autoTzSync", False)),
+                "autoTzSync": bool(_echo_nn(self._state.get("autoTzSync"), False)),
             }
         return {"supported": False}
 
     def sync_macos_timezone(self) -> dict:
         srv = self._get_active_server() or {}
-        smart_ai = bool(self._state.get("smartAiRouting", False))
+        smart_ai = bool(_echo_nn(self._state.get("smartAiRouting"), False))
         if IS_MACOS and macos_support:
-            res = macos_support.sync_timezone_for_server(srv.get("name", ""), smart_ai)
+            res = macos_support.sync_timezone_for_server(_echo_nn(srv.get("name"), ""), smart_ai)
         elif os.name == "nt":
-            res = self._win_sync_timezone(srv.get("name", ""), smart_ai)
+            res = self._win_sync_timezone(_echo_nn(srv.get("name"), ""), smart_ai)
         else:
             return {"ok": False, "error": "Unsupported platform"}
         res["guard"] = self.get_privacy_guard()
@@ -3035,7 +3072,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.1.3",
+        title="Echolicense VPN v2.1.4",
         url=index_html,
         js_api=api,
         width=445,

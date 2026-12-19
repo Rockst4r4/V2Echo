@@ -1,3 +1,27 @@
+# --- Null-Safe Helpers for VMess & Sing-box Config Builder ---
+import json as _stdlib_json
+
+def _echo_nn(val, default):
+    return default if val is None else val
+
+class _EchoNullSafeJson:
+    @staticmethod
+    def _strip_none(obj):
+        if isinstance(obj, dict):
+            return {k: _EchoNullSafeJson._strip_none(v) for k, v in obj.items() if v is not None}
+        if isinstance(obj, list):
+            return [_EchoNullSafeJson._strip_none(x) for x in obj if x is not None]
+        return obj
+
+    def loads(self, *args, **kwargs):
+        return self._strip_none(_stdlib_json.loads(*args, **kwargs))
+
+    def __getattr__(self, name):
+        return getattr(_stdlib_json, name)
+
+json = _EchoNullSafeJson()
+# -------------------------------------------------------------
+
 import sys
 import base64
 import json
@@ -111,7 +135,7 @@ def _parse_ss_uri(raw: str, fallback_host: str, fallback_port: int) -> tuple[str
     plugin_name, plugin_opts = "", ""
     if query_str:
         params = {k.lower(): unquote(v[0]) for k, v in parse_qs(query_str).items() if v}
-        plugin_raw = params.get("plugin", "").strip()
+        plugin_raw = _echo_nn(params.get("plugin"), "").strip()
         if plugin_raw:
             parts = plugin_raw.split(";", 1)
             plugin_name = parts[0].strip()
@@ -121,6 +145,16 @@ def _parse_ss_uri(raw: str, fallback_host: str, fallback_port: int) -> tuple[str
 
 
 def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
+    if not isinstance(profile, dict): raise ValueError("Invalid server profile")
+    profile = {_k: _v for _k, _v in profile.items() if _v is not None}
+    profile.setdefault("rawConfig", "")
+    profile.setdefault("name", "Server")
+    profile.setdefault("protocol", "")
+    profile.setdefault("host", "")
+    profile.setdefault("port", 443)
+    if not str(profile.get("rawConfig") or "").strip(): raise ValueError("Missing server rawConfig")
+    mux_cfg = mux_cfg if isinstance(mux_cfg, dict) else {}
+    mtu = int(mtu or 1400)
     proto = profile["protocol"].upper()
     raw = profile["rawConfig"]
 
@@ -232,7 +266,7 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
             out["multiplex"] = {
                 "enabled": True,
                 "protocol": "h2mux",
-                "max_connections": int(mux_cfg.get("concurrency", 8)),
+                "max_connections": int(_echo_nn(mux_cfg.get("concurrency"), 8)),
                 "min_streams": 4,
             }
         return out
@@ -241,8 +275,8 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
     u = urlparse(base)
     params = {k.lower(): unquote(v[0]) for k, v in parse_qs(u.query).items() if v}
     secret = unquote(u.username or "")
-    net = params.get("type", "tcp").lower()
-    sec = params.get("security", "none").lower()
+    net = _echo_nn(params.get("type"), "tcp").lower()
+    sec = _echo_nn(params.get("security"), "none").lower()
     host = u.hostname or profile["host"]
     port = u.port or int(profile["port"])
 
@@ -262,19 +296,19 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
             "server_port": port,
             "uuid": secret,
         }
-        flow = params.get("flow", "").strip()
+        flow = _echo_nn(params.get("flow"), "").strip()
         if flow and not (mux_cfg.get("enabled") and "vision" in flow.lower()):
             out["flow"] = flow
 
     if sec == "reality":
         out["tls"] = {
             "enabled": True,
-            "server_name": params.get("sni", ""),
-            "utls": {"enabled": True, "fingerprint": params.get("fp", "chrome") or "chrome"},
+            "server_name": _echo_nn(params.get("sni"), ""),
+            "utls": {"enabled": True, "fingerprint": _echo_nn(params.get("fp"), "chrome") or "chrome"},
             "reality": {
                 "enabled": True,
-                "public_key": params.get("pbk", ""),
-                "short_id": params.get("sid", ""),
+                "public_key": _echo_nn(params.get("pbk"), ""),
+                "short_id": _echo_nn(params.get("sid"), ""),
             },
         }
     elif sec == "tls":
@@ -282,7 +316,7 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
             "enabled": True,
             "server_name": params.get("sni", host) or host,
             "insecure": params.get("allowinsecure") == "1" or params.get("insecure") == "1",
-            "utls": {"enabled": True, "fingerprint": params.get("fp", "chrome") or "chrome"},
+            "utls": {"enabled": True, "fingerprint": _echo_nn(params.get("fp"), "chrome") or "chrome"},
         }
         if params.get("alpn"):
             out["tls"]["alpn"] = [a.strip() for a in params["alpn"].split(",") if a.strip()]
@@ -290,15 +324,15 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
     if net == "ws":
         out["transport"] = {
             "type": "ws",
-            "path": params.get("path", "/"),
+            "path": _echo_nn(params.get("path"), "/"),
             "headers": {"Host": params.get("host", host)},
         }
     elif net == "grpc":
-        out["transport"] = {"type": "grpc", "service_name": params.get("servicename", "")}
+        out["transport"] = {"type": "grpc", "service_name": _echo_nn(params.get("servicename"), "")}
     elif net == "httpupgrade":
         out["transport"] = {
             "type": "httpupgrade",
-            "path": params.get("path", "/"),
+            "path": _echo_nn(params.get("path"), "/"),
             "host": params.get("host", host),
         }
 
@@ -306,7 +340,7 @@ def build_outbound(profile: dict, mtu: int, mux_cfg: dict) -> dict:
         out["multiplex"] = {
             "enabled": True,
             "protocol": "h2mux",
-            "max_connections": int(mux_cfg.get("concurrency", 8)),
+            "max_connections": int(_echo_nn(mux_cfg.get("concurrency"), 8)),
             "min_streams": 4,
         }
     return out
@@ -353,6 +387,25 @@ def build_singbox_config(
     ai_profile: dict | None = None,
     local_dns: str = "8.8.8.8",
 ) -> dict:
+    if not isinstance(profile, dict): raise ValueError("Invalid server profile")
+    profile = {_k: _v for _k, _v in profile.items() if _v is not None}
+    profile.setdefault("rawConfig", "")
+    profile.setdefault("name", "Server")
+    profile.setdefault("protocol", "")
+    profile.setdefault("host", "")
+    profile.setdefault("port", 443)
+    if not str(profile.get("rawConfig") or "").strip(): raise ValueError("Missing server rawConfig")
+    mux_cfg = mux_cfg if isinstance(mux_cfg, dict) else {}
+    split_apps = [x for x in (split_apps if isinstance(split_apps, (list, tuple, set)) else []) if x]
+    if isinstance(ai_profile, dict):
+        ai_profile = {_k: _v for _k, _v in ai_profile.items() if _v is not None}
+        if not str(ai_profile.get("rawConfig") or "").strip(): ai_profile = None
+    else:
+        ai_profile = None
+    mode = str(mode or 'tun')
+    dns_server = str(dns_server or '1.1.1.1')
+    split_mode = str(split_mode or 'exclude')
+    mtu = int(mtu or 1400)
     proxy_out = build_outbound(profile, mtu, mux_cfg)
     dns_remote = (dns_server or "").strip()
     if not dns_remote or "adguard-dns.com" in dns_remote.lower() or dns_remote in ("94.140.14.14", "94.140.15.15"):
