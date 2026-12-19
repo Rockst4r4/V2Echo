@@ -45,6 +45,35 @@ def _echo_extract_vmess_host(uri: str) -> str:
 # -------------------------------------------------
 
 import threading
+
+# --- Thread-Safe Process & Connection Lock Guards ---
+import traceback as _echo_tb_mod
+
+_ECHO_LOCK_INIT = threading.Lock()
+
+def _echo_op_lock(obj):
+    lk = getattr(obj, "_echo_op_rlock", None)
+    if lk is None:
+        with _ECHO_LOCK_INIT:
+            lk = getattr(obj, "_echo_op_rlock", None)
+            if lk is None:
+                lk = threading.RLock()
+                setattr(obj, "_echo_op_rlock", lk)
+    return lk
+
+def _echo_proc_alive(p) -> bool:
+    try:
+        return p is not None and p.poll() is None
+    except Exception:
+        return False
+
+def _echo_proc_exited(p) -> bool:
+    try:
+        return p is not None and p.poll() is not None
+    except Exception:
+        return False
+# ----------------------------------------------------
+
 import time
 import uuid
 import webbrowser
@@ -99,7 +128,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.1.4"
+APP_VERSION = "2.1.5"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -2093,9 +2122,11 @@ class EcholicenseApi:
         self._last_net = net
         self._last_net_ts = now
 
-        if self._proc and self._proc.poll() is not None:
-            self._proc = None
-            self._state["connectionState"] = "DISCONNECTED"
+        _bg_proc = self._proc
+        if _bg_proc is not None and self._state.get("connectionState") != "CONNECTING":
+            if _echo_proc_exited(_bg_proc) and self._proc is _bg_proc:
+                self._proc = None
+                self._state["connectionState"] = "DISCONNECTED"
             self._set_windows_proxy(False)
 
         connected_sec = int(now - self._connected_at) if self._state["connectionState"] == "CONNECTED" else 0
@@ -2113,21 +2144,32 @@ class EcholicenseApi:
         return out
 
     def toggle_connect(self) -> dict:
-        if self._state["connectionState"] in ("CONNECTED", "CONNECTING"):
-            return self.disconnect()
-        return self.connect()
+        _echo_lk = _echo_op_lock(self)
+        if not _echo_lk.acquire(blocking=False):
+            return self.get_state()
+        try:
+            if self._state["connectionState"] in ("CONNECTED", "CONNECTING"):
+                return self.disconnect()
+            return self.connect()
+        finally:
+            _echo_lk.release()
 
     def connect(self) -> dict:
-        try:
-            return self._connect_impl()
-        except Exception as exc:
-            self._state["connectionState"] = "ERROR"
-            self._state["statusMessage"] = f"Error: {exc}"
+        with _echo_op_lock(self):
             try:
-                self._log_file.write_text(f"Connect exception: {exc}\n{_echo_tb.format_exc()}\n", encoding="utf-8")
-            except Exception:
-                pass
-            return self.get_state()
+                return self._connect_impl()
+            except Exception as exc:
+                self._state["connectionState"] = "ERROR"
+                self._state["statusMessage"] = f"Error: {exc}"
+                try:
+                    _prev_core = self._log_file.read_text(encoding="utf-8", errors="ignore").strip() if self._log_file.exists() else ""
+                    _tb_txt = _echo_tb_mod.format_exc()
+                    _err_hdr = f"Connect exception: {exc}\n{_tb_txt}\n"
+                    _err_body = (_prev_core + "\n\n" + _err_hdr) if _prev_core else _err_hdr
+                    self._log_file.write_text(_err_body, encoding="utf-8")
+                except Exception:
+                    pass
+                return self.get_state()
 
     def _connect_impl(self) -> dict:
         srv = self._get_active_server()
@@ -2259,23 +2301,32 @@ class EcholicenseApi:
                     self._log_file.unlink(missing_ok=True)
                 except Exception:
                     pass
-                self._log_fh = open(self._log_file, "w", encoding="utf-8", errors="replace")
-                self._proc = subprocess.Popen(
+                _cur_fh = open(self._log_file, "w", encoding="utf-8", errors="replace")
+                self._log_fh = _cur_fh
+                _cur_proc = subprocess.Popen(
                     [str(singbox_bin), "run", "-c", str(cfg_path)],
                     cwd=str(get_app_dir()),
-                    stdout=self._log_fh,
+                    stdout=_cur_fh,
                     stderr=subprocess.STDOUT,
                     creationflags=flags,
                     env=env,
                 )
+                self._proc = _cur_proc
                 time.sleep(1.1)
-                if self._proc.poll() is None:
-                    started = True
-                    break
+                if _echo_proc_alive(_cur_proc):
+                    if self._proc is _cur_proc:
+                        started = True
+                        break
+                    try:
+                        _cur_proc.terminate()
+                    except Exception:
+                        pass
 
+            _fh_tmp = self._log_fh
             try:
-                self._log_fh.flush()
-                self._log_fh.close()
+                if _fh_tmp is not None:
+                    _fh_tmp.flush()
+                    _fh_tmp.close()
             except Exception:
                 pass
             self._log_fh = None
@@ -2309,35 +2360,37 @@ class EcholicenseApi:
         return self.get_state()
 
     def disconnect(self, keep_killswitch: bool = False) -> dict:
-        self._remove_direct_probe_route()
-        self._stop_native_wg()
-        if IS_MACOS and macos_support and getattr(self, "_mac_tun_active", False):
-            macos_support.stop_singbox_tun_macos(str(self._data_dir / "singbox_tun.pid"))
-            self._mac_tun_active = False
-        if not keep_killswitch:
-            self._maybe_auto_restore_tz()
-        if self._proc:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=3)
-            except Exception:
+        with _echo_op_lock(self):
+            self._remove_direct_probe_route()
+            self._stop_native_wg()
+            if IS_MACOS and macos_support and getattr(self, "_mac_tun_active", False):
+                macos_support.stop_singbox_tun_macos(str(self._data_dir / "singbox_tun.pid"))
+                self._mac_tun_active = False
+            if not keep_killswitch:
+                self._maybe_auto_restore_tz()
+            _d_proc = self._proc
+            self._proc = None
+            if _d_proc is not None:
                 try:
-                    self._proc.kill()
+                    _d_proc.terminate()
+                    _d_proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        _d_proc.kill()
+                    except Exception:
+                        pass
+            if self._log_fh:
+                try:
+                    self._log_fh.close()
                 except Exception:
                     pass
-            self._proc = None
-        if self._log_fh:
-            try:
-                self._log_fh.close()
-            except Exception:
-                pass
-            self._log_fh = None
-        self._set_windows_proxy(False)
-        if not keep_killswitch and not self._state.get("killSwitch"):
-            self._clear_killswitch_rules()
-        self._state["connectionState"] = "DISCONNECTED"
-        self._state["statusMessage"] = "Disconnected"
-        return self.get_state()
+                self._log_fh = None
+            self._set_windows_proxy(False)
+            if not keep_killswitch and not self._state.get("killSwitch"):
+                self._clear_killswitch_rules()
+            self._state["connectionState"] = "DISCONNECTED"
+            self._state["statusMessage"] = "Disconnected"
+            return self.get_state()
 
     def add_subscription(self, name: str, raw_input: str) -> dict:
         raw_input = (raw_input or "").strip()
@@ -3072,7 +3125,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.1.4",
+        title="Echolicense VPN v2.1.5",
         url=index_html,
         js_api=api,
         width=445,
