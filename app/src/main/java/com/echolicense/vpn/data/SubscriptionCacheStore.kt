@@ -16,6 +16,7 @@ object SubscriptionCacheStore {
         context.getSharedPreferences(TrafficAlertWorker.PREFS_NAME, Context.MODE_PRIVATE)
 
     fun saveServers(context: Context, subId: String?, servers: List<ServerProfile>) {
+        if (servers.isEmpty()) return
         val arr = JSONArray()
         servers.forEach { srv ->
             arr.put(
@@ -173,18 +174,13 @@ object SubscriptionCacheStore {
         if (cachedServers.isEmpty()) return null
 
         val cachedSubInfo = loadSubInfo(context)
-        val savedKey = p.getString(KEY_SELECTED_SERVER_KEY, null)
-        var picked: ServerProfile? = current.activeServer
-        if (picked == null && !savedKey.isNullOrBlank()) {
-            val parts = savedKey.split("|")
-            val kId = parts.getOrNull(0).orEmpty()
-            val kName = parts.getOrNull(1).orEmpty()
-            val kHost = parts.getOrNull(2).orEmpty()
-            picked = cachedServers.firstOrNull { it.id == kId }
-                ?: cachedServers.firstOrNull { kName.isNotBlank() && it.name == kName && (kHost.isBlank() || it.host == kHost) }
-                ?: cachedServers.firstOrNull { kName.isNotBlank() && it.name == kName }
-        }
-        val chosen = picked ?: cachedServers.first()
+        val chosen = resolveActiveServer(
+            context = context,
+            servers = cachedServers,
+            currentActive = current.activeServer,
+            aiProOnly = current.aiProOnly,
+            gamingOnly = current.gamingOnly
+        ) ?: cachedServers.first()
 
         val savedLang = if (p.getString("app_lang", "en") == "fa") {
             com.echolicense.vpn.data.AppLanguage.FA
@@ -218,7 +214,7 @@ object SubscriptionCacheStore {
                 activeSubscriptionId = st.activeSubscriptionId ?: savedActiveSubId,
                 servers = st.servers.ifEmpty { cachedServers },
                 activeServer = st.activeServer ?: chosen,
-                subscriptionInfo = st.subscriptionInfo ?: cachedSubInfo,
+                subscriptionInfo = if (st.subscriptionInfo.hasUserInfo || st.subscriptionInfo.subUrl.isNotBlank()) st.subscriptionInfo else (cachedSubInfo ?: st.subscriptionInfo),
             )
         }
         return com.echolicense.vpn.core.VpnStateManager.state.value.activeServer

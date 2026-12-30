@@ -534,7 +534,7 @@ class SubscriptionRepository {
                     runCatching { sock.close() }
                 }
             }
-            if (samples.isEmpty()) -1 else samples.min()
+            samples.minOrNull() ?: -1
         } catch (_: Exception) {
             -1
         }

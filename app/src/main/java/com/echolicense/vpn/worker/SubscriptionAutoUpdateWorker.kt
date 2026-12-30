@@ -46,7 +46,7 @@ class SubscriptionAutoUpdateWorker(
         return try {
             val repo = SubscriptionRepository()
             val (subInfo, servers) = repo.fetchSubscription(subUrl, applicationContext)
-            val sorted = repo.pingAllServers(servers)
+            val sorted = repo.pingAllServers(servers, applicationContext)
             val now = System.currentTimeMillis()
             prefs.edit().putLong(KEY_LAST_SUB_UPDATED_AT, now).apply()
 
