@@ -456,23 +456,85 @@ class SubscriptionRepository {
         return clean.ifBlank { "wireguard" } to 51820
     }
 
-    suspend fun pingAllServers(servers: List<ServerProfile>): List<ServerProfile> =
-        withContext(Dispatchers.IO) {
+    suspend fun pingAllServers(
+        servers: List<ServerProfile>,
+        context: android.content.Context? = null
+    ): List<ServerProfile> =
+        kotlinx.coroutines.coroutineScope {
+            val physicalNet = resolvePhysicalNetwork(context)
+            val sem = kotlinx.coroutines.sync.Semaphore(8)
             servers.map { srv ->
                 async {
-                    val timeout = if (srv.protocol == VpnProtocol.WIREGUARD) 900 else 1800
-                    srv.copy(pingMs = measureTcpPing(srv.host, srv.port, timeout))
+                    sem.acquire()
+                    try {
+                        val timeout = if (srv.host.contains(".ir", ignoreCase = true)) 1500 else 2500
+                        srv.copy(pingMs = measureTcpPing(srv.host, srv.port, timeout, physicalNet))
+                    } finally {
+                        sem.release()
+                    }
                 }
             }.awaitAll().sortedBy { if (it.pingMs < 0) Int.MAX_VALUE else it.pingMs }
         }
 
-    private fun measureTcpPing(host: String, port: Int, timeoutMs: Int): Int {
-        return try {
-            val start = System.currentTimeMillis()
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
+    private fun resolvePhysicalNetwork(context: android.content.Context?): android.net.Network? {
+        if (context == null) return null
+        return runCatching {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return null
+            val active = cm.activeNetwork
+            val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+            if (active != null && activeCaps != null &&
+                activeCaps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !activeCaps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                return active
             }
-            (System.currentTimeMillis() - start).toInt()
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps != null &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            }
+        }.getOrNull()
+    }
+
+    private fun measureTcpPing(
+        host: String,
+        port: Int,
+        timeoutMs: Int,
+        physicalNet: android.net.Network? = null
+    ): Int {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty() || port <= 0) return -1
+        return try {
+            val addrs = if (physicalNet != null) {
+                physicalNet.getAllByName(cleanHost)
+            } else {
+                java.net.InetAddress.getAllByName(cleanHost)
+            }
+            val targetAddr = addrs.firstOrNull { addr ->
+                val ip = addr.hostAddress.orEmpty()
+                !ip.startsWith("198.18.") && !ip.startsWith("198.19.") && !ip.startsWith("127.")
+            } ?: return -1
+
+            val samples = mutableListOf<Int>()
+            repeat(2) {
+                val sock = try {
+                    if (physicalNet != null) physicalNet.socketFactory.createSocket() else java.net.Socket()
+                } catch (_: Throwable) {
+                    java.net.Socket()
+                }
+                try {
+                    val startNs = System.nanoTime()
+                    sock.connect(java.net.InetSocketAddress(targetAddr, port), timeoutMs)
+                    val ms = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
+                    samples.add(ms)
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+            if (samples.isEmpty()) -1 else samples.min()
         } catch (_: Exception) {
             -1
         }

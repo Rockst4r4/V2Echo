@@ -67,7 +67,12 @@ class SubscriptionAutoUpdateWorker(
                     lastSubUpdatedAt = now
                 )
             }
-            SubscriptionCacheStore.saveServers(applicationContext, VpnStateManager.state.value.activeSubscriptionId, sorted)
+            val effectiveSubId = VpnStateManager.state.value.activeSubscriptionId
+                ?: prefs.getString("active_subscription_id", null)
+                ?: prefs.getString("cached_servers_v2_sub_id", null)
+            if (sorted.isNotEmpty()) {
+                SubscriptionCacheStore.saveServers(applicationContext, effectiveSubId, sorted)
+            }
             SubscriptionCacheStore.saveSubInfo(applicationContext, subInfo)
             SubscriptionCacheStore.saveSelectedServer(applicationContext, savedChoice)
 

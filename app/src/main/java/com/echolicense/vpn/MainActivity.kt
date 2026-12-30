@@ -172,7 +172,7 @@ class MainActivity : ComponentActivity() {
             saveSubscriptions(subs, activeSubId)
         }
         val activeSub = subs.firstOrNull { it.id == activeSubId } ?: subs.firstOrNull()
-        val cachedServers = SubscriptionCacheStore.loadServers(this, activeSub?.id)
+        val cachedServers = SubscriptionCacheStore.loadServers(this, activeSub?.id).ifEmpty { if (subs.size <= 1) SubscriptionCacheStore.loadServers(this, null) else emptyList() }
         val cachedSubInfo = SubscriptionCacheStore.loadSubInfo(this)
 
         VpnStateManager.update { st ->
@@ -519,7 +519,7 @@ class MainActivity : ComponentActivity() {
             }
             try {
                 val (subInfo, servers) = repo.fetchSubscription(url, this@MainActivity)
-                val sorted = repo.pingAllServers(servers)
+                val sorted = repo.pingAllServers(servers, applicationContext)
                 val subId = VpnStateManager.state.value.activeSubscriptionId
                 var chosenServer: ServerProfile? = null
                 VpnStateManager.update { state ->
@@ -673,7 +673,7 @@ class MainActivity : ComponentActivity() {
                     statusMessage = if (isEn) "Testing ping of all ${current.size} configs..." else "در حال تست پینگ ${current.size} کانفیگ..."
                 )
             }
-            val sorted = repo.pingAllServers(current)
+            val sorted = repo.pingAllServers(current, applicationContext)
             val fastest = sorted.firstOrNull { it.pingMs > 0 }
             VpnStateManager.update { state ->
                 val activeNow = state.activeServer

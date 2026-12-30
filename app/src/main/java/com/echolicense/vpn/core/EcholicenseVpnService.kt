@@ -88,8 +88,8 @@ class EcholicenseVpnService : VpnService() {
     }
 
     private fun startVpn() {
+        com.echolicense.vpn.data.SubscriptionCacheStore.hydrateVpnStateIfNeeded(this)
         val current = VpnStateManager.state.value
-        val server = current.activeServer ?: return
         val isEn = current.language == AppLanguage.EN
 
         createNotificationChannel()
@@ -97,6 +97,12 @@ class EcholicenseVpnService : VpnService() {
             NOTIF_ID,
             buildNotification(if (isEn) "Optimizing DNS & MTU..." else "در حال بهینه‌سازی DNS و MTU...")
         )
+
+        val server = current.activeServer
+        if (server == null) {
+            stopSelf()
+            return
+        }
 
         VpnStateManager.update {
             it.copy(

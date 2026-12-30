@@ -30,7 +30,7 @@ object SubscriptionCacheStore {
             )
         }
         prefs(context).edit()
-            .putString(KEY_CACHED_SERVERS_SUB_ID, subId ?: "manual")
+            .putString(KEY_CACHED_SERVERS_SUB_ID, subId?.takeIf { it.isNotBlank() && it != "manual" } ?: prefs(context).getString(KEY_CACHED_SERVERS_SUB_ID, null)?.takeIf { it.isNotBlank() } ?: "manual")
             .putString(KEY_CACHED_SERVERS_JSON, arr.toString())
             .commit()
     }
@@ -38,7 +38,7 @@ object SubscriptionCacheStore {
     fun loadServers(context: Context, expectedSubId: String?): List<ServerProfile> {
         val p = prefs(context)
         val savedSubId = p.getString(KEY_CACHED_SERVERS_SUB_ID, null)
-        if (expectedSubId != null && savedSubId != null && savedSubId != expectedSubId) {
+        if (expectedSubId != null && savedSubId != null && savedSubId != "manual" && savedSubId != expectedSubId) {
             return emptyList()
         }
         val raw = p.getString(KEY_CACHED_SERVERS_JSON, null) ?: return emptyList()
@@ -158,4 +158,70 @@ object SubscriptionCacheStore {
             else -> servers.firstOrNull()
         }
     }
+
+    fun hydrateVpnStateIfNeeded(context: Context): ServerProfile? {
+        val current = com.echolicense.vpn.core.VpnStateManager.state.value
+        if (current.activeServer != null && current.servers.isNotEmpty()) {
+            return current.activeServer
+        }
+        val p = prefs(context)
+        val savedActiveSubId = current.activeSubscriptionId
+            ?: p.getString("active_subscription_id", null)
+            ?: p.getString(KEY_CACHED_SERVERS_SUB_ID, null)
+        val cachedServers = loadServers(context, savedActiveSubId)
+            .ifEmpty { loadServers(context, null) }
+        if (cachedServers.isEmpty()) return null
+
+        val cachedSubInfo = loadSubInfo(context)
+        val savedKey = p.getString(KEY_SELECTED_SERVER_KEY, null)
+        var picked: ServerProfile? = current.activeServer
+        if (picked == null && !savedKey.isNullOrBlank()) {
+            val parts = savedKey.split("|")
+            val kId = parts.getOrNull(0).orEmpty()
+            val kName = parts.getOrNull(1).orEmpty()
+            val kHost = parts.getOrNull(2).orEmpty()
+            picked = cachedServers.firstOrNull { it.id == kId }
+                ?: cachedServers.firstOrNull { kName.isNotBlank() && it.name == kName && (kHost.isBlank() || it.host == kHost) }
+                ?: cachedServers.firstOrNull { kName.isNotBlank() && it.name == kName }
+        }
+        val chosen = picked ?: cachedServers.first()
+
+        val savedLang = if (p.getString("app_lang", "en") == "fa") {
+            com.echolicense.vpn.data.AppLanguage.FA
+        } else {
+            com.echolicense.vpn.data.AppLanguage.EN
+        }
+        val savedAdBlock = p.getBoolean("adblock_enabled", true)
+        val savedLanMirror = p.getBoolean("lan_mirror_bypass", true)
+        val savedGpsOverride = p.getBoolean("ai_pro_gps_override", true)
+        val savedSmartFailover = p.getBoolean("smart_failover", true)
+        val savedSmartAiRouting = p.getBoolean("smart_ai_routing", false)
+        val savedAppSplitMode = p.getString("app_split_mode", "bypass") ?: "bypass"
+        val savedCustomSplitApps = p.getStringSet("custom_split_apps", emptySet())?.toSet() ?: emptySet()
+        val savedMtu = p.getInt("custom_mtu", 1360).coerceIn(1200, 1500)
+        val savedAutoMtu = p.getBoolean("auto_mtu", true)
+        val savedManualDns = p.getString("manual_dns", "").orEmpty()
+
+        com.echolicense.vpn.core.VpnStateManager.update { st ->
+            st.copy(
+                language = savedLang,
+                adBlockerEnabled = savedAdBlock,
+                lanMirrorBypassEnabled = savedLanMirror,
+                aiProGpsOverrideEnabled = savedGpsOverride,
+                smartFailoverEnabled = savedSmartFailover,
+                smartAiRoutingEnabled = savedSmartAiRouting,
+                appSplitMode = savedAppSplitMode,
+                customSplitPackages = savedCustomSplitApps,
+                mtu = savedMtu,
+                autoMtuEnabled = savedAutoMtu,
+                manualDns = savedManualDns,
+                activeSubscriptionId = st.activeSubscriptionId ?: savedActiveSubId,
+                servers = st.servers.ifEmpty { cachedServers },
+                activeServer = st.activeServer ?: chosen,
+                subscriptionInfo = st.subscriptionInfo ?: cachedSubInfo,
+            )
+        }
+        return com.echolicense.vpn.core.VpnStateManager.state.value.activeServer
+    }
+
 }

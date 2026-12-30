@@ -128,7 +128,7 @@ AI_ROUTING_DOMAINS = [
     "binance.com", "bybit.com", "okx.com",
 ]
 
-APP_VERSION = "2.1.5"
+APP_VERSION = "2.1.6"
 BUILD_EPOCH = 0
 ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Rockst4r4/V2Echo/main/announcements.json"
 SOCKS_PORT = 10808
@@ -2468,6 +2468,243 @@ class EcholicenseApi:
         self._save_state()
         return self.connect() if was_conn else self.get_state()
 
+
+    def _real_singbox_urltest(self, servers: list[dict]) -> tuple[dict[str, int], bool]:
+        """Measure real end-to-end HTTP 204 latency via temporary sing-box HTTP proxy."""
+        from concurrent.futures import ThreadPoolExecutor
+        singbox_name = "sing-box" if IS_MACOS else "sing-box.exe"
+        singbox_bin = get_app_dir() / singbox_name
+        if not singbox_bin.exists() or not servers:
+            return {}, False
+    
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        local_direct_dns = "8.8.8.8"
+        try:
+            local_direct_dns = self._resolve_local_direct_dns() or "8.8.8.8"
+        except Exception:
+            pass
+    
+        def _alloc_ports(count: int) -> list[int]:
+            ports = []
+            socks_hold = []
+            try:
+                for _ in range(count):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                        try:
+                            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                        except Exception:
+                            pass
+                    s.bind(("127.0.0.1", 0))
+                    ports.append(int(s.getsockname()[1]))
+                    socks_hold.append(s)
+            finally:
+                for s in socks_hold:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+            return ports
+    
+        def _http204_over_proxy(port: int, timeout_s: float = 3.2) -> int:
+            s = None
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(timeout_s)
+                t0 = time.perf_counter()
+                s.connect(("127.0.0.1", port))
+                req = (
+                    b"GET http://cp.cloudflare.com/generate_204 HTTP/1.1\r\n"
+                    b"Host: cp.cloudflare.com\r\n"
+                    b"User-Agent: EcholicensePing/2.1\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                s.sendall(req)
+                resp = s.recv(64)
+                dt = int((time.perf_counter() - t0) * 1000)
+                if not resp or not resp.startswith(b"HTTP/"):
+                    return -1
+                first_line = resp.split(b"\r\n", 1)[0]
+                parts = first_line.split(b" ")
+                code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+                if code in (200, 204, 301, 302, 403):
+                    return max(1, dt)
+                return -1
+            except Exception:
+                return -1
+            finally:
+                if s:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+    
+        def _run_batch(batch_items: list[tuple[str, dict, dict]]) -> tuple[dict[str, int], bool]:
+            if not batch_items:
+                return {}, False
+            ports = _alloc_ports(len(batch_items))
+            if len(ports) != len(batch_items):
+                return {}, False
+            try:
+                base_cfg = build_singbox_config(
+                    profile=batch_items[0][1],
+                    mode="proxy",
+                    dns_server="1.1.1.1",
+                    mtu=1360,
+                    iran_split=False,
+                    adblock=False,
+                    mux_cfg={"enabled": False},
+                    split_mode="bypass",
+                    split_apps=[],
+                    socks_port=ports[0],
+                    tun_stack="system",
+                    app_dir=str(get_app_dir()),
+                    ai_profile=None,
+                    local_dns=local_direct_dns,
+                )
+            except Exception:
+                return {}, False
+    
+            inbounds = []
+            outbounds = []
+            rules = []
+            port_map = {}
+            for idx, (sid, _srv, ob) in enumerate(batch_items):
+                in_tag = f"pin-{idx}"
+                out_tag = f"pout-{idx}"
+                ob_copy = dict(ob)
+                ob_copy["tag"] = out_tag
+                inbounds.append({
+                    "type": "http",
+                    "tag": in_tag,
+                    "listen": "127.0.0.1",
+                    "listen_port": ports[idx],
+                })
+                outbounds.append(ob_copy)
+                rules.append({"inbound": [in_tag], "outbound": out_tag})
+                port_map[sid] = ports[idx]
+    
+            existing_tags = set()
+            for ob in (base_cfg.get("outbounds") or []):
+                if isinstance(ob, dict) and ob.get("tag") in ("direct", "block", "dns-out"):
+                    outbounds.append(ob)
+                    existing_tags.add(ob.get("tag"))
+            if "direct" not in existing_tags:
+                outbounds.append({"type": "direct", "tag": "direct"})
+    
+            route_cfg = dict(base_cfg.get("route") or {})
+            kept_rules = [
+                r for r in (route_cfg.get("rules") or [])
+                if isinstance(r, dict) and (r.get("protocol") == "dns" or r.get("action") == "hijack-dns" or r.get("outbound") == "dns-out")
+            ]
+            route_cfg["rules"] = kept_rules + rules
+            route_cfg["final"] = "direct"
+            route_cfg["auto_detect_interface"] = True
+    
+            probe_cfg = {
+                "log": {"level": "error"},
+                "dns": base_cfg.get("dns"),
+                "inbounds": inbounds,
+                "outbounds": outbounds,
+                "route": route_cfg,
+            }
+            if not probe_cfg["dns"]:
+                probe_cfg.pop("dns", None)
+    
+            cfg_file = self._data_dir / f"ping_probe_{os.getpid()}_{int(time.time() * 1000)}.json"
+            proc = None
+            try:
+                cfg_file.write_text(json.dumps(probe_cfg), encoding="utf-8")
+                chk = subprocess.run(
+                    [str(singbox_bin), "check", "-c", str(cfg_file)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                    timeout=4,
+                )
+                if chk.returncode != 0:
+                    return {}, False
+                proc = subprocess.Popen(
+                    [str(singbox_bin), "run", "-c", str(cfg_file)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+                ready = False
+                for _ in range(18):
+                    if proc.poll() is not None:
+                        break
+                    ts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    ts.settimeout(0.12)
+                    try:
+                        ts.connect(("127.0.0.1", ports[0]))
+                        ready = True
+                        break
+                    except Exception:
+                        time.sleep(0.08)
+                    finally:
+                        try:
+                            ts.close()
+                        except Exception:
+                            pass
+                if not ready or proc.poll() is not None:
+                    return {}, False
+    
+                res = {}
+                with ThreadPoolExecutor(max_workers=min(12, len(port_map))) as ex:
+                    futs = {sid: ex.submit(_http204_over_proxy, p) for sid, p in port_map.items()}
+                    for sid, fut in futs.items():
+                        try:
+                            res[sid] = fut.result()
+                        except Exception:
+                            res[sid] = -1
+                return res, True
+            except Exception:
+                return {}, False
+            finally:
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                try:
+                    cfg_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+    
+        valid_items = []
+        for idx, srv in enumerate(servers):
+            if not isinstance(srv, dict):
+                continue
+            sid = str(srv.get("id") or f"idx-{idx}")
+            try:
+                ob = build_outbound(srv, 1360, {"enabled": False})
+                if isinstance(ob, dict) and ob.get("type"):
+                    valid_items.append((sid, srv, ob))
+            except Exception:
+                pass
+    
+        results: dict[str, int] = {}
+        any_ok = False
+        batch_size = 12
+        for start in range(0, len(valid_items), batch_size):
+            chunk = valid_items[start : start + batch_size]
+            r_map, ok = _run_batch(chunk)
+            if ok:
+                results.update(r_map)
+                any_ok = True
+            elif len(chunk) > 1:
+                for single in chunk:
+                    r1, ok1 = _run_batch([single])
+                    if ok1:
+                        results.update(r1)
+                        any_ok = True
+        return results, any_ok
+
     def ping_all(self) -> dict:
         if self._state.get("connectionState") != "CONNECTED":
             self._capture_physical_interface()
@@ -2502,8 +2739,14 @@ class EcholicenseApi:
                     except Exception:
                         pass
 
+        _real_map, _real_ok = self._real_singbox_urltest(self._state.get('servers') or [])
+
         def _ping_one(srv: dict) -> dict:
             item = dict(srv)
+            _sid = str(item.get("id") or "")
+            if _real_ok and _sid in _real_map:
+                item["pingMs"] = _real_map[_sid]
+                return item
             host = (item.get("host") or "").strip()
             port = int(item.get("port") or 443)
             if not host:
@@ -2523,7 +2766,10 @@ class EcholicenseApi:
                     item["pingMs"] = -1
                     return item
 
-            item["pingMs"] = _tcp_connect_ms(target_ip, port, family, use_phys_bind)
+            if str(target_ip).startswith(("198.18.", "198.19.", "127.")):
+                item["pingMs"] = -1
+            else:
+                item["pingMs"] = _tcp_connect_ms(target_ip, port, family, use_phys_bind)
             return item
 
         with ThreadPoolExecutor(max_workers=12) as ex:
@@ -3125,7 +3371,7 @@ def main():
         threading.Timer(1.2, api.handle_deeplink, args=(deeplink_arg,)).start()
     index_html = str(get_resource_dir() / "ui" / "index.html")
     win = webview.create_window(
-        title="Echolicense VPN v2.1.5",
+        title="Echolicense VPN v2.1.6",
         url=index_html,
         js_api=api,
         width=445,
