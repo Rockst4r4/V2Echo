@@ -269,7 +269,7 @@ jobs:
             Echolicense-Windows-v2.1.6.zip
 
   build-macos-arm64:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
