@@ -33,7 +33,7 @@ object SubscriptionCacheStore {
         prefs(context).edit()
             .putString(KEY_CACHED_SERVERS_SUB_ID, subId?.takeIf { it.isNotBlank() && it != "manual" } ?: prefs(context).getString(KEY_CACHED_SERVERS_SUB_ID, null)?.takeIf { it.isNotBlank() } ?: "manual")
             .putString(KEY_CACHED_SERVERS_JSON, arr.toString())
-            .commit()
+            .apply()
     }
 
     fun loadServers(context: Context, expectedSubId: String?): List<ServerProfile> {
@@ -76,7 +76,7 @@ object SubscriptionCacheStore {
             .put("totalBytes", info.totalBytes)
             .put("expireTimestampSec", info.expireTimestampSec)
             .put("hasUserInfo", info.hasUserInfo)
-        prefs(context).edit().putString(KEY_CACHED_SUB_INFO_JSON, o.toString()).commit()
+        prefs(context).edit().putString(KEY_CACHED_SUB_INFO_JSON, o.toString()).apply()
     }
 
     fun loadSubInfo(context: Context): SubscriptionInfo? {
@@ -97,7 +97,7 @@ object SubscriptionCacheStore {
     fun saveSelectedServer(context: Context, server: ServerProfile?) {
         if (server == null) return
         val key = "${server.protocol.name}|${server.name}|${server.host}|${server.port}"
-        prefs(context).edit().putString(KEY_SELECTED_SERVER_KEY, key).commit()
+        prefs(context).edit().putString(KEY_SELECTED_SERVER_KEY, key).apply()
     }
 
     fun clearAll(context: Context) {
@@ -106,7 +106,7 @@ object SubscriptionCacheStore {
             .remove(KEY_CACHED_SERVERS_SUB_ID)
             .remove(KEY_CACHED_SUB_INFO_JSON)
             .remove(KEY_SELECTED_SERVER_KEY)
-            .commit()
+            .apply()
     }
 
     fun resolveActiveServer(

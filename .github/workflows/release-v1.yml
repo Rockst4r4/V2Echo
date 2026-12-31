@@ -1,4 +1,4 @@
-name: Echolicense v2.1.6 Official Release (Android + Windows + macOS)
+name: Echolicense v2.1.7 Official Release (Android + Windows + macOS)
 
 on:
   push:
@@ -90,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p app/libs app/src/main/assets
-          AAR_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest" | grep "browser_download_url.*aar" | head -n 1 | cut -d '"' -f 4)
+          AAR_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/tags/v26.12.11" | grep "browser_download_url.*aar" | head -n 1 | cut -d '"' -f 4)
           curl -fL -o app/libs/libv2ray.aar "$AAR_URL"
           curl -fL -o app/src/main/assets/geoip.dat "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat"
           curl -fL -o app/src/main/assets/geosite.dat "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
@@ -108,16 +108,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle assembleRelease bundleRelease
-          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.1.6.apk
-          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.1.6.aab
+          cp app/build/outputs/apk/release/app-release.apk Echolicense-Android-v2.1.7.apk
+          cp app/build/outputs/bundle/release/app-release.aab Echolicense-Android-v2.1.7.aab
 
       - name: Upload Android Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Android-v2.1.6
+          name: Echolicense-Android-v2.1.7
           path: |
-            Echolicense-Android-v2.1.6.apk
-            Echolicense-Android-v2.1.6.aab
+            Echolicense-Android-v2.1.7.apk
+            Echolicense-Android-v2.1.7.aab
 
   build-windows-pc:
     runs-on: windows-latest
@@ -175,7 +175,7 @@ jobs:
             if (Test-Path $opt) { Copy-Item $opt -Destination "release_pkg\" }
           }
           Get-ChildItem -Filter "*.srs" -ErrorAction SilentlyContinue | Copy-Item -Destination "release_pkg\" -Force
-          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.1.6.zip" -Force
+          Compress-Archive -Path "release_pkg\*" -DestinationPath "..\Echolicense-Windows-v2.1.7.zip" -Force
 
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -187,7 +187,7 @@ jobs:
               $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
             }
           }
-          & $iscc "/DAppVersion=2.1.6" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
+          & $iscc "/DAppVersion=2.1.7" "/DSourceDir=release_pkg" "/DOutputDir=.." "/DIconFile=assets\icon.ico" "installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 
@@ -249,8 +249,8 @@ jobs:
             )
             Set-Content -Path "portable_zip_pkg\EcholicenseVPN-Portable\README-Portable.txt" -Value ($readmeLines -join "`r`n") -Encoding UTF8
             foreach ($od in $outDirs) {
-              Copy-Item "dist\EcholicenseVPN-Portable.exe" -Destination (Join-Path $od "Echolicense-Windows-Portable-v2.1.6.exe") -Force
-              $zipDest = Join-Path $od "Echolicense-Windows-Portable-v2.1.6.zip"
+              Copy-Item "dist\EcholicenseVPN-Portable.exe" -Destination (Join-Path $od "Echolicense-Windows-Portable-v2.1.7.exe") -Force
+              $zipDest = Join-Path $od "Echolicense-Windows-Portable-v2.1.7.zip"
               if (Test-Path $zipDest) { Remove-Item $zipDest -Force }
               Compress-Archive -Path "portable_zip_pkg\*" -DestinationPath $zipDest -Force
               Write-Host "Staged Portable artifacts in: $od"
@@ -261,12 +261,12 @@ jobs:
       - name: Upload Windows PC Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-Windows-v2.1.6
+          name: Echolicense-Windows-v2.1.7
           path: |
-            Echolicense-Windows-Setup-v2.1.6.exe
-            Echolicense-Windows-Portable-v2.1.6.exe
-            Echolicense-Windows-Portable-v2.1.6.zip
-            Echolicense-Windows-v2.1.6.zip
+            Echolicense-Windows-Setup-v2.1.7.exe
+            Echolicense-Windows-Portable-v2.1.7.exe
+            Echolicense-Windows-Portable-v2.1.7.zip
+            Echolicense-Windows-v2.1.7.zip
 
   build-macos-arm64:
     runs-on: macos-15
@@ -300,13 +300,13 @@ jobs:
       - name: Build macOS Apple Silicon App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py AppleSilicon 2.1.6
+          python3 build_macos_dmg.py AppleSilicon 2.1.7
 
       - name: Upload macOS Apple Silicon Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-AppleSilicon-v2.1.6
-          path: Echolicense-macOS-AppleSilicon-v2.1.6.dmg
+          name: Echolicense-macOS-AppleSilicon-v2.1.7
+          path: Echolicense-macOS-AppleSilicon-v2.1.7.dmg
 
   build-macos-intel:
     runs-on: macos-15-intel
@@ -341,13 +341,13 @@ jobs:
       - name: Build macOS Intel App & DMG
         working-directory: pc
         run: |
-          python3 build_macos_dmg.py Intel 2.1.6
+          python3 build_macos_dmg.py Intel 2.1.7
 
       - name: Upload macOS Intel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Echolicense-macOS-Intel-v2.1.6
-          path: Echolicense-macOS-Intel-v2.1.6.dmg
+          name: Echolicense-macOS-Intel-v2.1.7
+          path: Echolicense-macOS-Intel-v2.1.7.dmg
 
   publish-release:
     needs: [build-android, build-windows-pc, build-macos-arm64, build-macos-intel]
@@ -357,18 +357,18 @@ jobs:
         with:
           path: release-files
 
-      - name: Publish Official GitHub Release v2.1.6
+      - name: Publish Official GitHub Release v2.1.7
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.6
-          name: "Echolicense VPN v2.1.6 (Android + Windows + macOS)"
+          tag_name: v2.1.7
+          name: "Echolicense VPN v2.1.7 (Android + Windows + macOS)"
           body: |
-            ## Echolicense VPN v2.1.6 Official Release
-            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.1.6.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
-            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.1.6.dmg`
-            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.1.6.exe`) & Portable (`Echolicense-Windows-v2.1.6.zip`)
-            - **Android**: Signed Release APK (`Echolicense-Android-v2.1.6.apk`) & Google Play AAB (`Echolicense-Android-v2.1.6.aab`)
+            ## Echolicense VPN v2.1.7 Official Release
+            - **macOS (Apple Silicon M1-M5)**: `Echolicense-macOS-AppleSilicon-v2.1.7.dmg` (Smart AI Routing, Smart Failover, Location & Privacy Guard, `echolicense://`)
+            - **macOS (Intel)**: `Echolicense-macOS-Intel-v2.1.7.dmg`
+            - **Windows PC Installer**: Official Setup (`Echolicense-Windows-Setup-v2.1.7.exe`) & Portable (`Echolicense-Windows-v2.1.7.zip`)
+            - **Android**: Signed Release APK (`Echolicense-Android-v2.1.7.apk`) & Google Play AAB (`Echolicense-Android-v2.1.7.aab`)
           files: |
-            release-files/Echolicense-Android-v2.1.6/*
-            release-files/Echolicense-Windows-v2.1.6/*
+            release-files/Echolicense-Android-v2.1.7/*
+            release-files/Echolicense-Windows-v2.1.7/*
             release-files/Echolicense-macOS-*/*

@@ -213,7 +213,7 @@ class EcholicenseVpnService : VpnService() {
                         statusMessage = "${if (isEn) "Error" else "خطا"}: ${t.localizedMessage ?: t.javaClass.simpleName}"
                     )
                 }
-                stopVpn(stopSelfNow = true)
+                stopVpn(stopSelfNow = true, preserveError = true)
             }
         }
     }
@@ -483,7 +483,7 @@ class EcholicenseVpnService : VpnService() {
         }
     }
 
-    private fun stopVpn(stopSelfNow: Boolean) {
+    private fun stopVpn(stopSelfNow: Boolean, preserveError: Boolean = false) {
         notifJob?.cancel()
         connectJob?.cancel()
         telemetryJob?.cancel()
@@ -492,7 +492,9 @@ class EcholicenseVpnService : VpnService() {
         runCatching { tunInterface?.close() }
         tunInterface = null
         if (stopSelfNow) {
-            VpnStateManager.setDisconnected()
+            if (!preserveError) {
+                VpnStateManager.setDisconnected()
+            }
             runCatching {
                 TileService.requestListeningState(
                     this,

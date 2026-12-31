@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.1.6"
+  #define AppVersion "2.1.7"
 #endif
 #ifndef SourceDir
   #define SourceDir "release_pkg"

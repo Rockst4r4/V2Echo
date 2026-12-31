@@ -460,7 +460,7 @@ class SubscriptionRepository {
         servers: List<ServerProfile>,
         context: android.content.Context? = null
     ): List<ServerProfile> =
-        kotlinx.coroutines.coroutineScope {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val physicalNet = resolvePhysicalNetwork(context)
             val sem = kotlinx.coroutines.sync.Semaphore(8)
             servers.map { srv ->
